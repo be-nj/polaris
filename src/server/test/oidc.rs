@@ -13,6 +13,17 @@ const PUBLIC_URL: &str = "https://polaris.example.com";
 
 /// Starts a Polaris server configured to sign users in with a mock identity provider.
 async fn make_service(test_name: &str, extra_config: &str) -> (ServiceType, mock::Provider) {
+	let extra_config = match extra_config.contains("public_url") {
+		true => extra_config.to_owned(),
+		false => format!("public_url = \"{PUBLIC_URL}\"\n{extra_config}"),
+	};
+	make_service_with_config(test_name, &extra_config).await
+}
+
+async fn make_service_with_config(
+	test_name: &str,
+	extra_config: &str,
+) -> (ServiceType, mock::Provider) {
 	let provider = mock::Provider::start().await;
 	let mut service = ServiceType::new(test_name).await;
 
@@ -79,10 +90,9 @@ async fn start_login(service: &mut ServiceType, request: Request<()>) -> LoginAt
 	assert!(set_cookie.contains("HttpOnly"));
 	assert!(set_cookie.contains("SameSite=Lax"));
 	let cookie = set_cookie.split(';').next().unwrap().to_owned();
-	assert_eq!(
-		cookie,
-		format!("polaris_oidc_state={}", parameters["state"])
-	);
+	assert!(cookie.starts_with("polaris_oidc_state="));
+	// Sealed: does not reveal what it contains, such as the state
+	assert!(!cookie.contains(&parameters["state"]));
 
 	LoginAttempt {
 		authorization_url: authorization_url.to_owned(),
@@ -212,25 +222,26 @@ async fn login_grants_admin_rights() {
 }
 
 #[tokio::test]
-async fn login_uses_address_from_reverse_proxy() {
+async fn login_ignores_addresses_chosen_by_clients() {
+	// Otherwise, anyone could have sign-in codes sent to a server of their choosing
 	let (mut service, _provider) = make_service(&test_name!(), "").await;
-
 	let mut request = protocol::oidc_start(PROVIDER);
 	let headers = request.headers_mut();
 	headers.insert("X-Forwarded-Proto", "https".parse().unwrap());
-	headers.insert("X-Forwarded-Host", "music.example.com".parse().unwrap());
+	headers.insert("X-Forwarded-Host", "evil.example.com".parse().unwrap());
+	headers.insert(header::HOST, "evil.example.com".parse().unwrap());
 	let attempt = start_login(&mut service, request).await;
 	assert!(attempt.authorization_url.contains(
-		"redirect_uri=https%3A%2F%2Fmusic.example.com%2Fapi%2Foidc%2Ftest-sso%2Fcallback&"
+		"redirect_uri=https%3A%2F%2Fpolaris.example.com%2Fapi%2Foidc%2Ftest-sso%2Fcallback&"
 	));
+}
 
-	let mut request = protocol::oidc_start(PROVIDER);
-	let headers = request.headers_mut();
-	headers.insert(header::HOST, "192.168.1.10:5050".parse().unwrap());
-	let attempt = start_login(&mut service, request).await;
-	assert!(attempt.authorization_url.contains(
-		"redirect_uri=http%3A%2F%2F192.168.1.10%3A5050%2Fapi%2Foidc%2Ftest-sso%2Fcallback&"
-	));
+#[tokio::test]
+async fn login_requires_public_url() {
+	let (mut service, _provider) = make_service_with_config(&test_name!(), "").await;
+	let response = service.fetch(&protocol::oidc_start(PROVIDER)).await;
+	assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+	assert!(response.headers().get(header::LOCATION).is_none());
 }
 
 #[tokio::test]
@@ -468,4 +479,40 @@ async fn app_login_enforces_allowed_roles() {
 	let code = provider.authorize(&attempt.authorization_url);
 	let response = service.fetch(&callback(&attempt, &code)).await;
 	assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn servers_with_single_sign_on_are_not_open_before_first_user() {
+	// Without single sign-on, anyone may act as an administrator until the first user is
+	// created. With it, there may be no user for a long time.
+	let test_name = test_name!();
+	let provider = mock::Provider::start().await;
+	let mut service = ServiceType::new(&test_name).await;
+	let config = format!(
+		r#"
+public_url = "{PUBLIC_URL}"
+
+[[oidc_providers]]
+name = "{PROVIDER}"
+issuer = "{}"
+client_id = "{}"
+"#,
+		provider.issuer,
+		mock::CLIENT_ID,
+	);
+	std::fs::write(format!("test-output/{test_name}/polaris.toml"), config).unwrap();
+
+	let request = protocol::oidc_providers();
+	for _ in 0..100 {
+		let response = service
+			.fetch_json::<_, Vec<dto::OidcProvider>>(&request)
+			.await;
+		if !response.body().is_empty() {
+			let response = service.fetch(&protocol::list_users()).await;
+			assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+			return;
+		}
+		tokio::time::sleep(Duration::from_millis(100)).await;
+	}
+	panic!("Server did not pick up single sign-on configuration");
 }

@@ -11,6 +11,18 @@ pub struct User {
 	pub initial_password: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub hashed_password: Option<String>,
+	/// Identities at single sign-on providers this user signs in with
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub oidc_identities: Vec<OidcIdentity>,
+}
+
+/// Identifies a user at a single sign-on provider: the name of the provider in this
+/// configuration, and the `sub` claim it identifies the user with. Unlike usernames,
+/// subjects are never reassigned to other users.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OidcIdentity {
+	pub provider: String,
+	pub subject: String,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -66,4 +78,10 @@ pub struct OidcProvider {
 	pub token_auth_method: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub ca_file: Option<PathBuf>,
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub link_existing_users: bool,
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub allow_insecure_http: bool,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub session_lifetime_days: Option<u32>,
 }

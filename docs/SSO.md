@@ -12,7 +12,9 @@ Signing in with a username and password keeps working alongside single sign-on.
 
 Someone who opens a link to a specific page of the web client while signed out ends up on that page after signing in. Links that start the sign-in directly can do the same with a `return_to` parameter, for example `https://your-polaris-server/api/oidc/PROVIDER_NAME/start?return_to=/%23/albums`. Only locations within the Polaris server are accepted; anything else is ignored.
 
-A Polaris user is created the first time someone signs in. Their name is taken from the provider (the `preferred_username` claim by default).
+A Polaris user is created the first time someone signs in. Their name is taken from the provider (the `preferred_username` claim by default). From then on, Polaris recognizes them by the identifier the provider gives them (the `sub` claim), not by name: they remain the same Polaris user if they are renamed at the provider, and someone else taking their old name at the provider does not get access to their account.
+
+If a Polaris user with the same name already exists and was not created through this provider, signing in is refused, since anyone able to choose that name at the provider could otherwise take over the account. See `link_existing_users` below to allow it.
 
 ## Configuration
 
@@ -20,8 +22,8 @@ Providers are declared in the Polaris [configuration file](CONFIGURATION.md). Th
 
 ```toml
 # Address browsers use to reach Polaris. This is used to tell the provider where to send users back to.
-# When omitted, Polaris derives it from each request (using the X-Forwarded-Proto and X-Forwarded-Host
-# headers set by reverse proxies, or the Host header).
+# Required for single sign-on. It is not derived from requests (eg. the X-Forwarded-Host header),
+# since clients can choose these freely.
 public_url = "https://polaris.example.com"
 
 [[oidc_providers]]
@@ -53,7 +55,23 @@ token_auth_method = "client_secret_basic"
 # Certificate authority (PEM file) to trust when connecting to the provider, for providers
 # whose certificate is not issued by a publicly trusted authority.
 ca_file = "/etc/polaris/my-ca.pem"
+# Let users of this provider sign in as an existing Polaris user of the same name, who was not
+# created through this provider. Off by default. Only turn this on if users cannot choose or change
+# their username at the provider (no self-registration, usernames set by administrators), since
+# anyone who can pick a name there can otherwise take over the Polaris user of that name, including
+# administrators. Once linked, a user keeps signing in this way even after turning this off again.
+link_existing_users = false
+# How long a session obtained through this provider remains valid, in days. Defaults to 30.
+# Users then sign in again, which applies changes made at the provider (eg. removed access).
+session_lifetime_days = 30
+# Allow reaching the provider over plain HTTP. Off by default, since anyone on the network path
+# could then impersonate the provider. Providers on the same machine (localhost) are always allowed.
+allow_insecure_http = false
 ```
+
+When `username_claim` is `email`, sign-ins are only accepted when the provider vouches for the address (`email_verified` claim).
+
+When single sign-on is configured, a server without users is not open to everyone for its initial setup: create the first administrator in the configuration file, or let them sign in with one of the `admin_roles`.
 
 At the provider, register a client for Polaris with:
 
@@ -158,22 +176,24 @@ Web pages cannot hand a session over to an app, so signing in works a little dif
 
 1. The app makes up a random secret (the _code verifier_, for example 32 random bytes encoded as base64url) and computes its _code challenge_: the SHA-256 hash of the secret, encoded as base64url without padding.
 2. The app opens `https://your-polaris-server/api/oidc/PROVIDER_NAME/start?code_challenge=CODE_CHALLENGE` in the web browser of the device (on Android, a Custom Tab or Auth Tab). Provider names are listed by `/api/oidc/providers`.
-3. The user signs in. Polaris then shows a page which opens the link `polaris://sso?code=CODE`, which the app must be registered to handle.
+3. The user signs in. Polaris then shows a page asking the user to confirm, with a button opening the link `polaris://sso?code=CODE`, which the app must be registered to handle. The page never opens the app on its own: any app can register to handle `polaris://` links and start a sign-in, and this way a sign-in cannot complete without the user noticing, even when they were already signed in at the provider.
 4. The app sends `{"code": "CODE", "code_verifier": "CODE_VERIFIER"}` to `POST /api/oidc/token`, and receives the same response as from `/api/auth`: the name of the user and their authentication token.
 
 Codes are valid for five minutes and can only be used once. A code is worthless without the code verifier, which never leaves the app: another app which gets hold of the link cannot sign in with it. This is the same principle as [PKCE](https://datatracker.ietf.org/doc/html/rfc7636).
 
 ## Security considerations
 
-- **Users are matched by name.** Someone signing in through a provider as `alice` gets access to the existing Polaris user called `alice`, if there is one. Only configure providers you trust to control usernames, and do not let users of the provider pick names that match existing Polaris administrators.
-- **Use HTTPS**, both for Polaris and for the provider. Polaris relies on the TLS connection to the provider to authenticate the identity information it receives, and logs a warning for providers whose `issuer` is not an `https://` address.
+- **Users are matched by their identifier at the provider** (`sub` claim), never by name alone, unless `link_existing_users` is turned on for a provider (see above).
+- **Use HTTPS**, both for Polaris and for the provider. Providers reached over plain HTTP are refused unless `allow_insecure_http` is set. The signatures of the tokens issued by the provider are verified against its published keys; unsigned tokens and tokens signed with a shared secret are rejected.
 - Users created through single sign-on are given a random password that is never disclosed. They can only sign in through the provider, unless an administrator sets a password for them. This also means they cannot use [Subsonic clients](SUBSONIC.md) with a password.
-- Removing someone's account at the provider prevents new sign-ins, but does not end their existing Polaris sessions. To revoke access immediately, delete the Polaris user or change their password.
+- Removing someone's account at the provider prevents new sign-ins, and their existing Polaris sessions end after `session_lifetime_days`. To revoke access immediately, delete the Polaris user or change their password.
 
 ## Troubleshooting
 
 The page shown after a failed sign-in is deliberately short on details. The Polaris log contains the reason, including the response of the provider when it rejects a request.
 
-- _"redirect URI mismatch"_ errors at the provider usually mean that Polaris is deriving the wrong address for itself. Set `public_url`, or make sure your reverse proxy forwards the `X-Forwarded-Proto` and `X-Forwarded-Host` headers.
+- _"redirect URI mismatch"_ errors at the provider usually mean that `public_url` does not match the address registered at the provider.
+- _"`public_url` must be set"_: single sign-on requires it, see above.
+- _"A user with your name already exists on this server, but is not linked to your single sign-on account"_: see `link_existing_users` above. After upgrading from a version which matched users by name, users created through single sign-on before the upgrade are not linked yet. Turn on `link_existing_users` until they have all signed in once, then turn it off again.
 - _"The `preferred_username` claim is missing"_ in the log lists the claims the provider did send. Pick one of them as `username_claim`, or configure the provider to release the missing claim.
 - If `allowed_roles` or `admin_roles` do not seem to apply, the log line for the rejected sign-in shows the roles Polaris found in `role_claim`. Many providers only send groups when an additional scope (often `groups`) is requested.

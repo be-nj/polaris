@@ -31,7 +31,19 @@ pub struct OidcProvider {
 	pub admin_roles: Vec<String>,
 	pub token_auth_method: TokenAuthMethod,
 	pub ca_file: Option<PathBuf>,
+	/// Whether signing in with this provider may take over an existing user of the same
+	/// name, who was not signed in with this provider before. Only safe when users cannot
+	/// choose or change their username at the provider.
+	pub link_existing_users: bool,
+	/// Whether the provider may be reached over plain HTTP, rather than HTTPS. Anyone on
+	/// the network path could then impersonate the provider. Always allowed for providers
+	/// on the same machine (loopback addresses).
+	pub allow_insecure_http: bool,
+	/// How long sessions obtained through this provider remain valid.
+	pub session_lifetime_days: u32,
 }
+
+pub const DEFAULT_SESSION_LIFETIME_DAYS: u32 = 30;
 
 impl OidcProvider {
 	pub fn username_claim(&self) -> &str {
@@ -77,6 +89,27 @@ impl TryFrom<storage::OidcProvider> for OidcProvider {
 			return invalid("`issuer` must be an http or https URL");
 		}
 
+		let is_loopback = issuer
+			.parse::<http::Uri>()
+			.ok()
+			.and_then(|uri| uri.host().map(str::to_owned))
+			.is_some_and(|host| {
+				let host = host.trim_start_matches('[').trim_end_matches(']');
+				host == "localhost"
+					|| host
+						.parse::<std::net::IpAddr>()
+						.is_ok_and(|ip| ip.is_loopback())
+			});
+		if issuer.starts_with("http://") && !is_loopback && !provider.allow_insecure_http {
+			return invalid(
+				"`issuer` must use HTTPS. Sign-ins through plain HTTP can be tampered with by anyone on the network path, set `allow_insecure_http = true` to accept this risk.",
+			);
+		}
+
+		if provider.session_lifetime_days == Some(0) {
+			return invalid("`session_lifetime_days` must be at least 1");
+		}
+
 		if provider.client_id.trim().is_empty() {
 			return invalid("`client_id` is required");
 		}
@@ -104,6 +137,11 @@ impl TryFrom<storage::OidcProvider> for OidcProvider {
 			allowed_roles: provider.allowed_roles,
 			admin_roles: provider.admin_roles,
 			ca_file: provider.ca_file,
+			link_existing_users: provider.link_existing_users,
+			allow_insecure_http: provider.allow_insecure_http,
+			session_lifetime_days: provider
+				.session_lifetime_days
+				.unwrap_or(DEFAULT_SESSION_LIFETIME_DAYS),
 		})
 	}
 }
@@ -126,6 +164,12 @@ impl From<OidcProvider> for storage::OidcProvider {
 				TokenAuthMethod::ClientSecretPost => Some("client_secret_post".to_owned()),
 			},
 			ca_file: provider.ca_file,
+			link_existing_users: provider.link_existing_users,
+			allow_insecure_http: provider.allow_insecure_http,
+			session_lifetime_days: match provider.session_lifetime_days {
+				DEFAULT_SESSION_LIFETIME_DAYS => None,
+				days => Some(days),
+			},
 		}
 	}
 }
@@ -172,5 +216,23 @@ mod test {
 		rejects(|p| p.issuer = "ftp://sso.example.com".to_owned());
 		rejects(|p| p.client_id = " ".to_owned());
 		rejects(|p| p.token_auth_method = Some("private_key_jwt".to_owned()));
+		rejects(|p| p.issuer = "http://sso.example.com".to_owned());
+		rejects(|p| p.session_lifetime_days = Some(0));
+	}
+
+	#[test]
+	fn only_accepts_plain_http_when_allowed_or_local() {
+		let accepts = |edit: fn(&mut storage::OidcProvider)| {
+			let mut provider = valid_provider();
+			edit(&mut provider);
+			assert!(OidcProvider::try_from(provider).is_ok());
+		};
+		accepts(|p| p.issuer = "http://localhost:8080/realms/home".to_owned());
+		accepts(|p| p.issuer = "http://127.0.0.1:8080".to_owned());
+		accepts(|p| p.issuer = "http://[::1]:8080".to_owned());
+		accepts(|p| {
+			p.issuer = "http://sso.lan".to_owned();
+			p.allow_insecure_http = true;
+		});
 	}
 }

@@ -339,52 +339,101 @@ impl Manager {
 			.await
 	}
 
+	/// Encrypts and authenticates data with the secret of this server, so that it can be
+	/// handed to clients and later trusted when they send it back.
+	pub fn seal(&self, data: &[u8]) -> Result<String, Error> {
+		branca::encode(data, self.auth_secret.as_ref(), auth::now() as u32)
+			.map_err(|_| Error::BrancaTokenEncoding)
+	}
+
+	/// Reads data sealed with [`Manager::seal`], provided it is at most `ttl_seconds` old.
+	pub fn unseal(&self, sealed: &str, ttl_seconds: u32) -> Result<Vec<u8>, Error> {
+		branca::decode(sealed, self.auth_secret.as_ref(), ttl_seconds)
+			.map_err(|_| Error::InvalidAuthToken)
+	}
+
 	pub async fn login(&self, username: &str, password: &str) -> Result<auth::Token, Error> {
 		let config = self.config.read().await;
 		config.login(username, password, &self.auth_secret)
 	}
 
 	/// Signs in a user whose identity was established by an external identity provider.
-	/// The user is created if needed. When `is_admin` is specified, the administrator
-	/// status of the user is updated accordingly.
+	///
+	/// Users are recognized by their `identity` at the provider, never by name alone: names
+	/// can often be chosen by users at the provider, and could otherwise be used to take over
+	/// someone else's account. On first sign-in, a user named `username` is created. If such
+	/// a user already exists, it is only linked to the identity when `link_existing_users` is
+	/// set and the user was not linked to another identity of this provider before.
+	///
+	/// When `is_admin` is specified, the administrator status of the user is updated
+	/// accordingly. Returns the name of the user, a token valid for `token_lifetime`, and
+	/// whether the user is an administrator.
 	pub async fn login_external(
 		&self,
+		identity: &storage::OidcIdentity,
 		username: &str,
 		is_admin: Option<bool>,
-	) -> Result<(auth::Token, bool), Error> {
-		let needs_update = {
-			let config = self.config.read().await;
-			match config.get_user(username) {
-				None => true,
-				Some(user) => is_admin.is_some_and(|a| a != user.is_admin()),
+		link_existing_users: bool,
+		token_lifetime: std::time::Duration,
+	) -> Result<(String, auth::Token, bool), Error> {
+		let find_linked_user = |config: &Config| {
+			config
+				.users
+				.iter()
+				.find(|u| u.oidc_identities.contains(identity))
+				.map(|u| (u.name.clone(), u.is_admin()))
+		};
+
+		let linked_user = find_linked_user(&*self.config.read().await);
+		let username = match linked_user {
+			Some((name, admin)) if is_admin.is_none_or(|a| a == admin) => name,
+			_ => {
+				let mut signed_in_as = String::new();
+				self.mutate_fallible(|c| {
+					let name = match find_linked_user(c) {
+						Some((name, _)) => name,
+						None if !c.exists(username) => {
+							// These users never sign in with a password. A random one satisfies
+							// the requirement for every user to have a password.
+							let mut password = [0u8; 32];
+							OsRng.fill_bytes(&mut password);
+							let password = password
+								.iter()
+								.map(|b| format!("{b:02x}"))
+								.collect::<String>();
+							c.create_user(username, &password, false)?;
+							c.link_identity(username, identity)?;
+							username.to_owned()
+						}
+						None => {
+							let user = c.get_user(username).ok_or(Error::UserNotFound)?;
+							let has_other_identity = user
+								.oidc_identities
+								.iter()
+								.any(|i| i.provider == identity.provider);
+							if !link_existing_users || has_other_identity {
+								return Err(Error::OidcAccountNotLinked(username.to_owned()));
+							}
+							c.link_identity(username, identity)?;
+							username.to_owned()
+						}
+					};
+					if let Some(is_admin) = is_admin {
+						c.set_is_admin(&name, is_admin)?;
+					}
+					signed_in_as = name;
+					Ok(())
+				})
+				.await?;
+				signed_in_as
 			}
 		};
 
-		if needs_update {
-			self.mutate_fallible(|c| {
-				if !c.exists(username) {
-					// These users never sign in with a password. A random one satisfies
-					// the requirement for every user to have a password.
-					let mut password = [0u8; 32];
-					OsRng.fill_bytes(&mut password);
-					let password = password
-						.iter()
-						.map(|b| format!("{b:02x}"))
-						.collect::<String>();
-					c.create_user(username, &password, false)?;
-				}
-				if let Some(is_admin) = is_admin {
-					c.set_is_admin(username, is_admin)?;
-				}
-				Ok(())
-			})
-			.await?;
-		}
-
 		let config = self.config.read().await;
-		let user = config.get_user(username).ok_or(Error::UserNotFound)?;
-		let token = config.issue_token(username, &self.auth_secret)?;
-		Ok((token, user.is_admin()))
+		let user = config.get_user(&username).ok_or(Error::UserNotFound)?;
+		let token =
+			config.issue_token_with_lifetime(&username, Some(token_lifetime), &self.auth_secret)?;
+		Ok((username.clone(), token, user.is_admin()))
 	}
 
 	#[cfg(test)]

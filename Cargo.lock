@@ -2035,6 +2035,7 @@ dependencies = [
  "rand 0.8.5",
  "rayon",
  "regex",
+ "ring",
  "sd-notify",
  "serde",
  "serde_derive",

@@ -111,6 +111,10 @@ pub enum Error {
 	OidcInvalidCodeChallenge,
 	#[error("User `{0}` is not allowed to sign in")]
 	OidcAccessDenied(String),
+	#[error("User `{0}` already exists and was not created through this single sign-on provider. Ask an administrator to link the accounts.")]
+	OidcAccountNotLinked(String),
+	#[error("Single sign-on requires `public_url` to be set in the configuration file")]
+	OidcPublicUrlMissing,
 
 	#[error("Could not deserialize configuration: `{0}`")]
 	ConfigDeserialization(toml::de::Error),

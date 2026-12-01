@@ -62,7 +62,7 @@ The container starts as `root` to prepare these folders, then switches to this u
 
 ## Using Polaris behind a reverse proxy
 
-Polaris has to be served from the root of a domain or subdomain (eg. `https://music.example.com`), not from a sub-path. When using [single sign-on](SSO.md), make sure the proxy forwards the `X-Forwarded-Proto` and `X-Forwarded-Host` headers, or set `public_url` in the configuration file.
+Polaris has to be served from the root of a domain or subdomain (eg. `https://music.example.com`), not from a sub-path. When using [single sign-on](SSO.md), set `public_url` in the configuration file.
 
 ## Building the image yourself
 

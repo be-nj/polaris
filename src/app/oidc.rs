@@ -2,7 +2,8 @@
 //!
 //! This implements the authorization code flow with PKCE. The user's browser is sent to the
 //! identity provider, which sends it back with a code that is exchanged for the identity
-//! of the user. Users are created on first sign-in and are matched by username afterwards.
+//! of the user. Users are created on first sign-in, and recognized afterwards by their
+//! identifier at the provider (`sub` claim), never by name alone.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -14,7 +15,7 @@ use base64::{
 };
 use log::{info, warn};
 use rand::{rngs::OsRng, RngCore};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::task::spawn_blocking;
@@ -23,7 +24,8 @@ use crate::app::{auth, config, Error};
 
 const LOGIN_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const APP_CODE_LIFETIME: Duration = Duration::from_secs(5 * 60);
-const MAX_PENDING_LOGINS: usize = 10_000;
+/// How many completed sign-in attempts are remembered, to prevent them from being replayed
+const MAX_COMPLETED_LOGINS: usize = 100_000;
 const DISCOVERY_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOCK_SKEW_SECONDS: u64 = 60;
@@ -35,6 +37,27 @@ struct Discovery {
 	authorization_endpoint: String,
 	token_endpoint: String,
 	userinfo_endpoint: Option<String>,
+	jwks_uri: String,
+}
+
+/// Public key of the provider, as published in its JSON Web Key Set
+#[derive(Clone, Debug, Deserialize)]
+struct Jwk {
+	kty: String,
+	kid: Option<String>,
+	alg: Option<String>,
+	#[serde(rename = "use")]
+	key_use: Option<String>,
+	crv: Option<String>,
+	n: Option<String>,
+	e: Option<String>,
+	x: Option<String>,
+	y: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct JwkSet {
+	keys: Vec<Jwk>,
 }
 
 #[derive(Deserialize)]
@@ -43,15 +66,21 @@ struct TokenResponse {
 	access_token: Option<String>,
 }
 
-/// A sign-in which was started but has not come back from the identity provider yet
+/// A sign-in which was started but has not come back from the identity provider yet.
+///
+/// This is not stored by the server: it is sealed with the secret of the server and kept by
+/// the browser of the user (see [`LoginStart::pending_login`]) until it comes back. Anyone
+/// can start sign-ins, so storing them would let anyone exhaust the memory of the server, or
+/// prevent others from signing in once a limit is reached.
+#[derive(Serialize, Deserialize)]
 struct PendingLogin {
+	state: String,
 	provider_name: String,
 	redirect_uri: String,
 	return_to: Option<String>,
 	app_code_challenge: Option<String>,
 	nonce: String,
 	code_verifier: String,
-	started: Instant,
 }
 
 /// A sign-in which was completed in a browser on behalf of an app, and is waiting for the
@@ -74,7 +103,11 @@ pub struct LoginStart {
 	/// Where the browser of the user must be sent to sign in
 	pub authorization_url: String,
 	/// Identifies this sign-in attempt. Must be presented again to complete it.
+	#[cfg_attr(not(test), allow(dead_code))]
 	pub state: String,
+	/// Everything needed to complete this sign-in, sealed. The browser of the user keeps it
+	/// (in a cookie), and it must be presented along with the state to complete the sign-in.
+	pub pending_login: String,
 }
 
 #[derive(Debug)]
@@ -92,7 +125,7 @@ pub struct Login {
 #[derive(Clone)]
 pub struct Manager {
 	config_manager: config::Manager,
-	pending_logins: Arc<Mutex<HashMap<String, PendingLogin>>>,
+	completed_logins: Arc<Mutex<CompletedLogins>>,
 	app_logins: Arc<Mutex<HashMap<String, AppLogin>>>,
 	discovery_cache: Arc<Mutex<HashMap<String, (Instant, Discovery)>>>,
 }
@@ -101,7 +134,7 @@ impl Manager {
 	pub fn new(config_manager: config::Manager) -> Self {
 		Self {
 			config_manager,
-			pending_logins: Arc::default(),
+			completed_logins: Arc::default(),
 			app_logins: Arc::default(),
 			discovery_cache: Arc::default(),
 		}
@@ -215,47 +248,47 @@ impl Manager {
 		};
 		let authorization_url = format!("{}{separator}{query}", discovery.authorization_endpoint);
 
-		{
-			let mut pending_logins = self.pending_logins.lock().unwrap();
-			pending_logins.retain(|_, login| login.started.elapsed() < LOGIN_LIFETIME);
-			if pending_logins.len() >= MAX_PENDING_LOGINS {
-				return Err(Error::OidcProviderUnreachable(
-					"Too many sign-in attempts are in progress".to_owned(),
-				));
-			}
-			pending_logins.insert(
-				state.clone(),
-				PendingLogin {
-					provider_name: provider.name.clone(),
-					redirect_uri,
-					return_to,
-					app_code_challenge,
-					nonce,
-					code_verifier,
-					started: Instant::now(),
-				},
-			);
-		}
+		let pending_login = PendingLogin {
+			state: state.clone(),
+			provider_name: provider.name.clone(),
+			redirect_uri,
+			return_to,
+			app_code_challenge,
+			nonce,
+			code_verifier,
+		};
+		let pending_login = serde_json::to_vec(&pending_login)
+			.map_err(|_| Error::OidcInvalidResponse("could not save sign-in".to_owned()))?;
+		let pending_login = self.config_manager.seal(&pending_login)?;
 
 		Ok(LoginStart {
 			authorization_url,
 			state,
+			pending_login,
 		})
 	}
 
 	/// Completes a sign-in using the code sent back by the identity provider.
+	/// `pending_login` is the sealed sign-in returned by [`Manager::begin_login`].
 	pub async fn complete_login(
 		&self,
 		provider_name: &str,
 		state: &str,
 		code: &str,
+		pending_login: &str,
 	) -> Result<Login, Error> {
-		// Each sign-in attempt can only be completed once
-		let pending_login = self.pending_logins.lock().unwrap().remove(state);
-		let pending_login = pending_login
-			.filter(|l| l.provider_name == provider_name)
-			.filter(|l| l.started.elapsed() < LOGIN_LIFETIME)
+		let pending_login = self
+			.config_manager
+			.unseal(pending_login, LOGIN_LIFETIME.as_secs() as u32)
+			.ok()
+			.and_then(|data| serde_json::from_slice::<PendingLogin>(&data).ok())
+			.filter(|l| l.state == state && l.provider_name == provider_name)
 			.ok_or(Error::OidcLoginExpired)?;
+
+		// Each sign-in attempt can only be completed once
+		if !self.completed_logins.lock().unwrap().insert(state) {
+			return Err(Error::OidcLoginExpired);
+		}
 
 		let provider = self.get_provider(provider_name).await?;
 		let discovery = self.discover(&provider).await?;
@@ -283,6 +316,23 @@ impl Manager {
 			})?
 			.to_owned();
 
+		// Email addresses may be entered by users at the provider without proving they own them
+		if provider.username_claim() == "email"
+			&& claims.get("email_verified").and_then(Value::as_bool) != Some(true)
+		{
+			warn!("Rejected OpenID Connect sign-in of `{username}`, whose email address is not verified");
+			return Err(Error::OidcAccessDenied(username));
+		}
+
+		let identity = config::storage::OidcIdentity {
+			provider: provider.name.clone(),
+			subject: claims
+				.get("sub")
+				.and_then(Value::as_str)
+				.ok_or_else(|| Error::OidcInvalidResponse("the `sub` claim is missing".to_owned()))?
+				.to_owned(),
+		};
+
 		let roles = read_roles(&claims, provider.role_claim());
 		let has_any_role = |expected: &[String]| expected.iter().any(|r| roles.contains(r));
 
@@ -299,10 +349,29 @@ impl Manager {
 			false => Some(has_any_role(&provider.admin_roles)),
 		};
 
-		let (token, is_admin) = self
+		let session_lifetime =
+			Duration::from_secs(u64::from(provider.session_lifetime_days) * 24 * 60 * 60);
+		let (username, token, is_admin) = match self
 			.config_manager
-			.login_external(&username, is_admin)
-			.await?;
+			.login_external(
+				&identity,
+				&username,
+				is_admin,
+				provider.link_existing_users,
+				session_lifetime,
+			)
+			.await
+		{
+			Ok(login) => login,
+			Err(e @ Error::OidcAccountNotLinked(_)) => {
+				warn!(
+					"Rejected OpenID Connect sign-in with provider `{}` as `{username}`: a user with this name exists but was not signed in with this provider account before (subject `{}`). Set `link_existing_users = true` for this provider if usernames at the provider cannot be chosen by users.",
+					provider.name, identity.subject
+				);
+				return Err(e);
+			}
+			Err(e) => return Err(e),
+		};
 		info!(
 			"User `{username}` signed in with OpenID Connect provider `{}`",
 			provider.name
@@ -350,6 +419,32 @@ impl Manager {
 			return Err(Error::OidcLoginExpired);
 		}
 		Ok(app_login.authorization)
+	}
+}
+
+/// Sign-in attempts which were completed recently. Older ones have expired anyway.
+#[derive(Default)]
+struct CompletedLogins {
+	states: std::collections::HashSet<String>,
+	order: std::collections::VecDeque<(Instant, String)>,
+}
+
+impl CompletedLogins {
+	/// Returns false if the sign-in attempt was already completed
+	fn insert(&mut self, state: &str) -> bool {
+		while let Some((completed, _)) = self.order.front() {
+			if completed.elapsed() < LOGIN_LIFETIME && self.order.len() < MAX_COMPLETED_LOGINS {
+				break;
+			}
+			if let Some((_, state)) = self.order.pop_front() {
+				self.states.remove(&state);
+			}
+		}
+		if !self.states.insert(state.to_owned()) {
+			return false;
+		}
+		self.order.push_back((Instant::now(), state.to_owned()));
+		true
 	}
 }
 
@@ -503,7 +598,8 @@ fn fetch_claims(
 	let id_token = token_response
 		.id_token
 		.ok_or_else(|| Error::OidcInvalidResponse("no ID token was issued".to_owned()))?;
-	let mut claims = decode_jwt_claims(&id_token)
+	let keys = fetch_keys(&agent, discovery)?;
+	let mut claims = verify_jwt(&id_token, &keys)
 		.map_err(|e| Error::OidcInvalidResponse(format!("invalid ID token: {e}")))?;
 	let now = SystemTime::now()
 		.duration_since(UNIX_EPOCH)
@@ -541,12 +637,12 @@ fn fetch_claims(
 
 	// Some providers (notably Keycloak, for roles) only describe parts of the user in the
 	// access token. Access tokens are opaque as far as OpenID Connect is concerned, but in
-	// practice they are often JWTs. Like the ID token, they were received straight from
-	// the provider.
+	// practice they are often JWTs signed with the same keys as the ID token. Their claims
+	// are only used when this is the case.
 	let access_token_claims = token_response
 		.access_token
 		.as_deref()
-		.and_then(|token| decode_jwt_claims(token).ok());
+		.and_then(|token| verify_jwt(token, &keys).ok());
 	if let (Some(claims), Some(Value::Object(access_token_claims))) =
 		(claims.as_object_mut(), access_token_claims)
 	{
@@ -558,15 +654,23 @@ fn fetch_claims(
 	Ok(claims)
 }
 
-/// Reads the claims of a JWT, such as an ID token.
+fn fetch_keys(agent: &ureq::Agent, discovery: &Discovery) -> Result<Vec<Jwk>, Error> {
+	let document = read_json_response(agent.get(&discovery.jwks_uri).call(), "Key set request")?;
+	let key_set = serde_json::from_value::<JwkSet>(document)
+		.map_err(|e| Error::OidcInvalidResponse(format!("malformed key set: {e}")))?;
+	Ok(key_set.keys)
+}
+
+/// Verifies the signature of a JWT (such as an ID token) against the public keys of the
+/// provider, and returns its claims.
 ///
-/// The signature of the token is intentionally not verified. Tokens are only ever received
-/// directly from the token endpoint of the provider, in which case the OpenID Connect
-/// specification (Core 1.0, section 3.1.3.7) allows relying on the TLS connection to
-/// authenticate the issuer.
-fn decode_jwt_claims(token: &str) -> Result<Value, String> {
+/// Only asymmetric algorithms are accepted. In particular, unsigned tokens (`none`) and
+/// tokens signed with a shared secret (`HS256`, etc.) are rejected.
+fn verify_jwt(token: &str, keys: &[Jwk]) -> Result<Value, String> {
+	use ring::signature;
+
 	let mut segments = token.split('.');
-	let (Some(_header), Some(payload), Some(_signature), None) = (
+	let (Some(header), Some(payload), Some(signature_segment), None) = (
 		segments.next(),
 		segments.next(),
 		segments.next(),
@@ -574,13 +678,107 @@ fn decode_jwt_claims(token: &str) -> Result<Value, String> {
 	) else {
 		return Err("the token is not a signed JWT".to_owned());
 	};
-	let payload = URL_SAFE_NO_PAD
-		.decode(payload.trim_end_matches('='))
-		.map_err(|_| "the token is not valid base64".to_owned())?;
-	match serde_json::from_slice::<Value>(&payload) {
+	let decode = |segment: &str| {
+		URL_SAFE_NO_PAD
+			.decode(segment.trim_end_matches('='))
+			.map_err(|_| "the token is not valid base64".to_owned())
+	};
+	let header = serde_json::from_slice::<Value>(&decode(header)?)
+		.map_err(|_| "the token header is not JSON".to_owned())?;
+	let algorithm = header
+		.get("alg")
+		.and_then(Value::as_str)
+		.unwrap_or_default();
+	let key_id = header.get("kid").and_then(Value::as_str);
+	let signed_message = &token[..header_len(token)];
+	let token_signature = decode(signature_segment)?;
+
+	let (key_type, curve): (&str, Option<&str>) = match algorithm {
+		"RS256" | "RS384" | "RS512" | "PS256" | "PS384" | "PS512" => ("RSA", None),
+		"ES256" => ("EC", Some("P-256")),
+		"ES384" => ("EC", Some("P-384")),
+		"EdDSA" => ("OKP", Some("Ed25519")),
+		_ => {
+			return Err(format!(
+				"the token is signed with an unsupported algorithm (`{algorithm}`)"
+			))
+		}
+	};
+
+	let candidates = keys.iter().filter(|key| {
+		key.kty == key_type
+			&& key.key_use.as_deref().is_none_or(|u| u == "sig")
+			&& key.alg.as_deref().is_none_or(|a| a == algorithm)
+			&& (curve.is_none() || key.crv.as_deref() == curve)
+			&& (key_id.is_none() || key.kid.as_deref() == key_id)
+	});
+
+	let decode_component = |component: &Option<String>| {
+		component
+			.as_deref()
+			.and_then(|c| URL_SAFE_NO_PAD.decode(c.trim_end_matches('=')).ok())
+	};
+
+	let is_valid = |key: &Jwk| -> bool {
+		let message = signed_message.as_bytes();
+		match key_type {
+			"RSA" => {
+				let (Some(n), Some(e)) = (decode_component(&key.n), decode_component(&key.e))
+				else {
+					return false;
+				};
+				let parameters: &signature::RsaParameters = match algorithm {
+					"RS256" => &signature::RSA_PKCS1_2048_8192_SHA256,
+					"RS384" => &signature::RSA_PKCS1_2048_8192_SHA384,
+					"RS512" => &signature::RSA_PKCS1_2048_8192_SHA512,
+					"PS256" => &signature::RSA_PSS_2048_8192_SHA256,
+					"PS384" => &signature::RSA_PSS_2048_8192_SHA384,
+					_ => &signature::RSA_PSS_2048_8192_SHA512,
+				};
+				signature::RsaPublicKeyComponents { n: &n, e: &e }
+					.verify(parameters, message, &token_signature)
+					.is_ok()
+			}
+			"EC" => {
+				let (Some(x), Some(y)) = (decode_component(&key.x), decode_component(&key.y))
+				else {
+					return false;
+				};
+				let point = [&[0x04u8][..], &x, &y].concat();
+				let verification: &dyn signature::VerificationAlgorithm = match algorithm {
+					"ES256" => &signature::ECDSA_P256_SHA256_FIXED,
+					_ => &signature::ECDSA_P384_SHA384_FIXED,
+				};
+				signature::UnparsedPublicKey::new(verification, point)
+					.verify(message, &token_signature)
+					.is_ok()
+			}
+			_ => {
+				let Some(x) = decode_component(&key.x) else {
+					return false;
+				};
+				signature::UnparsedPublicKey::new(&signature::ED25519, x)
+					.verify(message, &token_signature)
+					.is_ok()
+			}
+		}
+	};
+
+	if !candidates.into_iter().any(is_valid) {
+		return Err(
+			"the token signature could not be verified with the keys of the provider".to_owned(),
+		);
+	}
+
+	match serde_json::from_slice::<Value>(&decode(payload)?) {
 		Ok(claims) if claims.is_object() => Ok(claims),
 		_ => Err("the token does not contain claims".to_owned()),
 	}
+}
+
+/// Length of the signed part of a JWT (`header.payload`)
+fn header_len(token: &str) -> usize {
+	token.rfind('.').unwrap_or(token.len())
 }
 
 fn validate_id_token(
@@ -600,6 +798,14 @@ fn validate_id_token(
 		_ => false,
 	};
 	if !is_intended_audience {
+		return Err("the ID token was issued for a different client".to_owned());
+	}
+
+	// Tokens intended for several clients must say which of them requested it
+	let has_several_audiences = matches!(claims.get("aud"), Some(Value::Array(a)) if a.len() > 1);
+	let authorized_party = claims.get("azp").and_then(Value::as_str);
+	if (has_several_audiences || authorized_party.is_some()) && authorized_party != Some(client_id)
+	{
 		return Err("the ID token was issued for a different client".to_owned());
 	}
 
@@ -663,10 +869,16 @@ pub mod mock {
 		engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 		Engine,
 	};
+	use ring::{
+		rand::SystemRandom,
+		signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+	};
 	use serde_json::{json, Map, Value};
 	use sha2::{Digest, Sha256};
 
 	use crate::app::config::storage;
+
+	const KEY_ID: &str = "mock-key";
 
 	pub const CLIENT_ID: &str = "polaris";
 	pub const CLIENT_SECRET: &str = "s3cr3t/with+special&chars";
@@ -688,12 +900,35 @@ pub mod mock {
 		grants: HashMap<String, Grant>,
 		access_tokens: Vec<String>,
 		num_grants: usize,
+		signature_tampering: Option<SignatureTampering>,
+	}
+
+	/// Ways in which the provider can issue improperly signed tokens
+	#[derive(Clone, Copy, Debug)]
+	pub enum SignatureTampering {
+		/// Signed with another key than the published one
+		WrongKey,
+		/// Not signed at all (`alg: none`)
+		Unsigned,
+		/// Signed with a shared secret (`HS256`), using the public key as the secret
+		SymmetricAlgorithm,
 	}
 
 	#[derive(Clone)]
 	pub struct Provider {
 		pub issuer: String,
 		inner: Arc<Mutex<Inner>>,
+		key: Arc<EcdsaKeyPair>,
+		other_key: Arc<EcdsaKeyPair>,
+	}
+
+	fn generate_key() -> Arc<EcdsaKeyPair> {
+		let rng = SystemRandom::new();
+		let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+		Arc::new(
+			EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+				.unwrap(),
+		)
 	}
 
 	impl Provider {
@@ -704,12 +939,18 @@ pub mod mock {
 				issuer: issuer.clone(),
 				..Default::default()
 			}));
-			let provider = Self { issuer, inner };
+			let provider = Self {
+				issuer,
+				inner,
+				key: generate_key(),
+				other_key: generate_key(),
+			};
 
 			let router = Router::new()
 				.route("/.well-known/openid-configuration", get(discovery))
 				.route("/token", post(token))
 				.route("/userinfo", get(user_info))
+				.route("/jwks", get(key_set))
 				.with_state(provider.clone());
 			tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
@@ -756,6 +997,48 @@ pub mod mock {
 			self.inner.lock().unwrap().access_token_claims = Some(claims);
 		}
 
+		/// Makes the provider issue improperly signed tokens.
+		pub fn tamper_with_signatures(&self, tampering: SignatureTampering) {
+			self.inner.lock().unwrap().signature_tampering = Some(tampering);
+		}
+
+		/// Signs claims into a JWT, the way this provider is currently set up to.
+		fn sign(&self, claims: &Value, tampering: Option<SignatureTampering>) -> String {
+			let encode = |value: &Value| URL_SAFE_NO_PAD.encode(value.to_string());
+			let algorithm = match tampering {
+				Some(SignatureTampering::Unsigned) => "none",
+				Some(SignatureTampering::SymmetricAlgorithm) => "HS256",
+				_ => "ES256",
+			};
+			let header = json!({ "alg": algorithm, "typ": "JWT", "kid": KEY_ID });
+			let message = format!("{}.{}", encode(&header), encode(claims));
+			let signature = match tampering {
+				Some(SignatureTampering::Unsigned) => Vec::new(),
+				Some(SignatureTampering::SymmetricAlgorithm) => {
+					let secret = ring::hmac::Key::new(
+						ring::hmac::HMAC_SHA256,
+						self.key.public_key().as_ref(),
+					);
+					ring::hmac::sign(&secret, message.as_bytes())
+						.as_ref()
+						.to_vec()
+				}
+				Some(SignatureTampering::WrongKey) => self
+					.other_key
+					.sign(&SystemRandom::new(), message.as_bytes())
+					.unwrap()
+					.as_ref()
+					.to_vec(),
+				None => self
+					.key
+					.sign(&SystemRandom::new(), message.as_bytes())
+					.unwrap()
+					.as_ref()
+					.to_vec(),
+			};
+			format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
+		}
+
 		pub fn expect_client_secret_post(&self) {
 			self.inner.lock().unwrap().expects_client_secret_post = true;
 		}
@@ -796,7 +1079,22 @@ pub mod mock {
 			"authorization_endpoint": format!("{issuer}/authorize"),
 			"token_endpoint": format!("{issuer}/token"),
 			"userinfo_endpoint": format!("{issuer}/userinfo"),
+			"jwks_uri": format!("{issuer}/jwks"),
 		}))
+	}
+
+	async fn key_set(State(provider): State<Provider>) -> Json<Value> {
+		// Uncompressed point: 0x04, then the X and Y coordinates
+		let point = provider.key.public_key().as_ref();
+		Json(json!({ "keys": [{
+			"kty": "EC",
+			"crv": "P-256",
+			"kid": KEY_ID,
+			"use": "sig",
+			"alg": "ES256",
+			"x": URL_SAFE_NO_PAD.encode(&point[1..33]),
+			"y": URL_SAFE_NO_PAD.encode(&point[33..65]),
+		}]}))
 	}
 
 	fn rejection(error: &str) -> (StatusCode, Json<Value>) {
@@ -862,21 +1160,15 @@ pub mod mock {
 		claims.insert("nonce".to_owned(), json!(grant.nonce));
 		claims.extend(inner.id_token_overrides.clone());
 
-		let encode = |value: &Value| URL_SAFE_NO_PAD.encode(value.to_string());
-		let id_token = format!(
-			"{}.{}.{}",
-			encode(&json!({ "alg": "RS256", "typ": "JWT" })),
-			encode(&Value::Object(claims)),
-			URL_SAFE_NO_PAD.encode("signature")
-		);
+		let tampering = inner.signature_tampering;
+		let id_token = provider.sign(&Value::Object(claims), tampering);
 
 		let access_token = match &inner.access_token_claims {
-			Some(claims) => format!(
-				"{}.{}.{}",
-				encode(&json!({ "alg": "RS256", "typ": "JWT" })),
-				encode(claims),
-				URL_SAFE_NO_PAD.encode(format!("signature-for-{code}"))
-			),
+			Some(claims) => {
+				let mut claims = claims.clone();
+				claims["jti"] = json!(format!("access-token-for-{code}"));
+				provider.sign(&claims, tampering)
+			}
 			None => format!("access-token-for-{code}"),
 		};
 		inner.access_tokens.push(access_token.clone());
@@ -951,7 +1243,7 @@ mod test {
 				.await?;
 			let code = self.provider.authorize(&start.authorization_url);
 			self.manager
-				.complete_login("test", &start.state, &code)
+				.complete_login("test", &start.state, &code, &start.pending_login)
 				.await
 		}
 	}
@@ -981,13 +1273,116 @@ mod test {
 	}
 
 	#[tokio::test]
-	async fn signs_in_existing_users() {
+	async fn does_not_take_over_existing_users() {
+		// Users can often pick their own username at the provider
 		let ctx = Context::new(test_name!(), |_| ()).await;
+		ctx.provider.set_user("existing-admin", &[]);
+		let result = ctx.login().await;
+		assert!(
+			matches!(result, Err(Error::OidcAccountNotLinked(_))),
+			"{result:?}"
+		);
+		let user = ctx.config_manager.get_user("existing-admin").await.unwrap();
+		assert!(user.oidc_identities.is_empty());
+	}
+
+	#[tokio::test]
+	async fn links_existing_users_when_allowed() {
+		let ctx = Context::new(test_name!(), |p| p.link_existing_users = true).await;
 		ctx.provider.set_user("existing-admin", &[]);
 		let login = ctx.login().await.unwrap();
 		assert_eq!(login.username, "existing-admin");
 		// Without admin roles configured, administrator status is left alone
 		assert!(login.is_admin);
+
+		// Once linked, the user cannot be taken over by another account of the provider
+		ctx.provider.set_user_claims(json!({
+			"sub": "someone-else",
+			"preferred_username": "existing-admin",
+		}));
+		let result = ctx.login().await;
+		assert!(
+			matches!(result, Err(Error::OidcAccountNotLinked(_))),
+			"{result:?}"
+		);
+	}
+
+	#[tokio::test]
+	async fn recognizes_users_by_subject() {
+		let ctx = Context::new(test_name!(), |_| ()).await;
+		ctx.provider
+			.set_user_claims(json!({ "sub": "1234", "preferred_username": "alice" }));
+		assert_eq!(ctx.login().await.unwrap().username, "alice");
+
+		// Renamed at the provider: still the same user
+		ctx.provider
+			.set_user_claims(json!({ "sub": "1234", "preferred_username": "alicia" }));
+		assert_eq!(ctx.login().await.unwrap().username, "alice");
+		assert!(ctx.config_manager.get_user("alicia").await.is_err());
+
+		// Someone else taking the old name at the provider does not become alice
+		ctx.provider
+			.set_user_claims(json!({ "sub": "5678", "preferred_username": "alice" }));
+		let result = ctx.login().await;
+		assert!(
+			matches!(result, Err(Error::OidcAccountNotLinked(_))),
+			"{result:?}"
+		);
+	}
+
+	#[tokio::test]
+	async fn sessions_expire() {
+		let ctx = Context::new(test_name!(), |p| p.session_lifetime_days = Some(7)).await;
+		let login = ctx.login().await.unwrap();
+		let authorization = ctx
+			.config_manager
+			.authenticate(&login.token, auth::Scope::PolarisAuth)
+			.await
+			.unwrap();
+		let expires = authorization.expires.unwrap();
+		let expected = auth::now() + 7 * 24 * 60 * 60;
+		assert!(expires.abs_diff(expected) < 60, "{expires} vs {expected}");
+	}
+
+	#[tokio::test]
+	async fn rejects_improperly_signed_tokens() {
+		for tampering in [
+			mock::SignatureTampering::WrongKey,
+			mock::SignatureTampering::Unsigned,
+			mock::SignatureTampering::SymmetricAlgorithm,
+		] {
+			let ctx = Context::new(format!("{}-{tampering:?}", test_name!()), |_| ()).await;
+			ctx.provider.tamper_with_signatures(tampering);
+			let result = ctx.login().await;
+			assert!(
+				matches!(result, Err(Error::OidcInvalidResponse(_))),
+				"{tampering:?}: {result:?}"
+			);
+			assert!(ctx.config_manager.get_user("alice").await.is_err());
+		}
+	}
+
+	#[tokio::test]
+	async fn requires_verified_email_addresses() {
+		let ctx = Context::new(test_name!(), |p| {
+			p.username_claim = Some("email".to_owned())
+		})
+		.await;
+		ctx.provider
+			.set_user_claims(json!({ "sub": "1", "email": "alice@example.com" }));
+		assert!(matches!(ctx.login().await, Err(Error::OidcAccessDenied(_))));
+		ctx.provider.set_user_claims(json!({
+			"sub": "1",
+			"email": "alice@example.com",
+			"email_verified": false,
+		}));
+		assert!(matches!(ctx.login().await, Err(Error::OidcAccessDenied(_))));
+		ctx.provider.set_user_claims(json!({
+			"sub": "1",
+			"email": "alice@example.com",
+			"email_verified": true,
+		}));
+		assert_eq!(ctx.login().await.unwrap().username, "alice@example.com");
 	}
 
 	#[tokio::test]
@@ -1071,6 +1466,7 @@ mod test {
 			"sub": "1234",
 			"preferred_username": "ignored",
 			"email": "alice@example.com",
+			"email_verified": true,
 			"realm_access": { "roles": ["offline_access", "admin"] },
 		}));
 
@@ -1131,13 +1527,25 @@ mod test {
 			.unwrap();
 		let code = ctx.provider.authorize(&start.authorization_url);
 
-		let result = ctx.manager.complete_login("test", "made-up", &code).await;
+		let result = ctx
+			.manager
+			.complete_login("test", "made-up", &code, &start.pending_login)
+			.await;
 		assert!(matches!(result, Err(Error::OidcLoginExpired)));
+
+		// The sealed sign-in cannot be forged or tampered with
+		for pending_login in ["made-up", &start.pending_login[1..]] {
+			let result = ctx
+				.manager
+				.complete_login("test", &start.state, &code, pending_login)
+				.await;
+			assert!(matches!(result, Err(Error::OidcLoginExpired)));
+		}
 
 		// Sign-in attempts are bound to the provider they were started with
 		let result = ctx
 			.manager
-			.complete_login("other", &start.state, &code)
+			.complete_login("other", &start.state, &code, &start.pending_login)
 			.await;
 		assert!(matches!(result, Err(Error::OidcLoginExpired)));
 	}
@@ -1152,12 +1560,12 @@ mod test {
 			.unwrap();
 		let code = ctx.provider.authorize(&start.authorization_url);
 		ctx.manager
-			.complete_login("test", &start.state, &code)
+			.complete_login("test", &start.state, &code, &start.pending_login)
 			.await
 			.unwrap();
 		let result = ctx
 			.manager
-			.complete_login("test", &start.state, &code)
+			.complete_login("test", &start.state, &code, &start.pending_login)
 			.await;
 		assert!(matches!(result, Err(Error::OidcLoginExpired)));
 	}
@@ -1179,9 +1587,25 @@ mod test {
 		let code = ctx.provider.authorize(&first.authorization_url);
 		let result = ctx
 			.manager
-			.complete_login("test", &second.state, &code)
+			.complete_login("test", &second.state, &code, &second.pending_login)
 			.await;
 		assert!(matches!(result, Err(Error::OidcProviderUnreachable(_))));
+
+		// The state of one attempt does not go with the sealed sign-in of another
+		let result = ctx
+			.manager
+			.complete_login("test", &first.state, &code, &second.pending_login)
+			.await;
+		assert!(matches!(result, Err(Error::OidcLoginExpired)));
+	}
+
+	#[test]
+	fn remembers_completed_logins() {
+		let mut completed = CompletedLogins::default();
+		assert!(completed.insert("a"));
+		assert!(completed.insert("b"));
+		assert!(!completed.insert("a"));
+		assert_eq!(completed.order.len(), 2);
 	}
 
 	#[tokio::test]
@@ -1205,9 +1629,22 @@ mod test {
 			assert!(ctx.config_manager.get_user("alice").await.is_err());
 		}
 
+		// Tokens for several clients must name this one as the authorized party
 		let ctx = Context::new(test_name!(), |_| ()).await;
 		ctx.provider
 			.override_id_token_claim("aud", json!(["another-client", mock::CLIENT_ID]));
+		assert!(matches!(
+			ctx.login().await,
+			Err(Error::OidcInvalidResponse(_))
+		));
+		ctx.provider
+			.override_id_token_claim("azp", json!("another-client"));
+		assert!(matches!(
+			ctx.login().await,
+			Err(Error::OidcInvalidResponse(_))
+		));
+		ctx.provider
+			.override_id_token_claim("azp", json!(mock::CLIENT_ID));
 		assert!(ctx.login().await.is_ok());
 	}
 
@@ -1240,7 +1677,7 @@ mod test {
 			let code = ctx.provider.authorize(&start.authorization_url);
 			let login = ctx
 				.manager
-				.complete_login("test", &start.state, &code)
+				.complete_login("test", &start.state, &code, &start.pending_login)
 				.await;
 			login.unwrap().return_to
 		};
@@ -1271,7 +1708,7 @@ mod test {
 			let code = self.provider.authorize(&start.authorization_url);
 			let login = self
 				.manager
-				.complete_login("test", &start.state, &code)
+				.complete_login("test", &start.state, &code, &start.pending_login)
 				.await
 				.unwrap();
 			login.app_code.unwrap()
@@ -1386,7 +1823,7 @@ mod test {
 		let code = ctx.provider.authorize(&start.authorization_url);
 		let result = ctx
 			.manager
-			.complete_login("test", &start.state, &code)
+			.complete_login("test", &start.state, &code, &start.pending_login)
 			.await;
 		assert!(matches!(result, Err(Error::OidcAccessDenied(_))));
 		assert!(ctx.manager.app_logins.lock().unwrap().is_empty());
@@ -1456,14 +1893,54 @@ mod test {
 		assert!(read_roles(&claims, "realm_access.missing").is_empty());
 	}
 
+	/// Token signed with RS256 by OpenSSL, the algorithm most providers use by default
+	const RS256_TOKEN: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS1rZXkifQ.eyJzdWIiOiIxIiwibmFtZSI6IlJTQSB1c2VyIn0.fJ8xthH9Ni_aQ3H2JgYbedurqlHT-ETvcCnnIn9n3ko3fnE_7DC-wNoPU8-74cM15h0E6DxGKyWQXrHGjvIksJ73TiZynidbQPdP-usudHgHLT3ibMCPvbKC-hYZd8w8Fgvc69rezJEmENH-g9rYsKeIEbDx0uM4LNTNgndC4fIXUA8UOadvLLbcRiZjxuThr50-G71K94V6nHoNx1MbWWY1SrB9QecL-pe4fbKQrw5Y47sCy0fI9pPm0k0YircQfNHIa6l5G24SAmp98ok9lsvhaSqENt1VoDgegywrUCgfy5DQ_Kyrf4bBgsHePU9jOztZnl8Ln7AK-q_00qqueA";
+	const RS256_MODULUS: &str = "mOnWWUm-U6KH1ZWIHnqVfwYb3z-6KcpyWgViN8seCu25O0bc-evCEh2FIjpXp--XPwOOLQbNTa3V1_KhT--zc47beSSiLnOp2s-sT4LTYSWLgkieA3FJo33TcV-tiAb17fFp3GnO3Pk9rkO8o-ntu2Y3rhLynHWxAvXuPQPTc1CDsB0ENRkwwcgdA8FFsv9gEQMhryFqA9Gd56NiivVXjS08AFSyBLmWa-P8nzi3P2HTjbXxwxsNemgZGtswBKfINMMwMp8x1kcar987Yo1R2rhGj3JcDoIcr5x2UrcIC6qZeg023i-PfElCZHDKbnh0eFg4zxbfLo5N29G8N-GWEw";
+
+	fn rsa_key(kid: &str) -> Jwk {
+		Jwk {
+			kty: "RSA".to_owned(),
+			kid: Some(kid.to_owned()),
+			alg: Some("RS256".to_owned()),
+			key_use: Some("sig".to_owned()),
+			crv: None,
+			n: Some(RS256_MODULUS.to_owned()),
+			e: Some("AQAB".to_owned()),
+			x: None,
+			y: None,
+		}
+	}
+
 	#[test]
-	fn decodes_jwt_claims() {
+	fn verifies_rs256_signatures() {
+		let claims = verify_jwt(RS256_TOKEN, &[rsa_key("rsa-key")]).unwrap();
+		assert_eq!(claims, json!({ "sub": "1", "name": "RSA user" }));
+
+		// Key published under another ID
+		assert!(verify_jwt(RS256_TOKEN, &[rsa_key("other-key")]).is_err());
+		// No keys
+		assert!(verify_jwt(RS256_TOKEN, &[]).is_err());
+
+		// Tampered claims
+		let (header, rest) = RS256_TOKEN.split_once('.').unwrap();
+		let (_, signature) = rest.split_once('.').unwrap();
+		let claims = URL_SAFE_NO_PAD.encode(r#"{"sub":"admin","name":"RSA user"}"#);
+		let tampered = format!("{header}.{claims}.{signature}");
+		assert!(verify_jwt(&tampered, &[rsa_key("rsa-key")]).is_err());
+	}
+
+	#[test]
+	fn rejects_malformed_jwts() {
 		let encode = |s: &str| URL_SAFE_NO_PAD.encode(s);
-		let token = format!("{}.{}.sig", encode("{}"), encode(r#"{"sub":"1"}"#));
-		assert_eq!(decode_jwt_claims(&token).unwrap(), json!({ "sub": "1" }));
-		assert!(decode_jwt_claims("not-a-jwt").is_err());
-		assert!(decode_jwt_claims("a.b").is_err());
-		assert!(decode_jwt_claims("a.b.c.d").is_err());
-		assert!(decode_jwt_claims(&format!("a.{}.c", encode("[1]"))).is_err());
+		let keys = [rsa_key("rsa-key")];
+		assert!(verify_jwt("not-a-jwt", &keys).is_err());
+		assert!(verify_jwt("a.b", &keys).is_err());
+		assert!(verify_jwt("a.b.c.d", &keys).is_err());
+		let unsigned = format!(
+			"{}.{}.",
+			encode(r#"{"alg":"none"}"#),
+			encode(r#"{"sub":"1"}"#)
+		);
+		assert!(verify_jwt(&unsigned, &keys).is_err());
 	}
 }

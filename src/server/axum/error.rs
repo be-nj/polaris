@@ -55,6 +55,8 @@ impl IntoResponse for APIError {
 			APIError::OidcLoginExpired => StatusCode::BAD_REQUEST,
 			APIError::OidcInvalidCodeChallenge => StatusCode::BAD_REQUEST,
 			APIError::OidcAccessDenied => StatusCode::FORBIDDEN,
+			APIError::OidcAccountNotLinked => StatusCode::CONFLICT,
+			APIError::OidcPublicUrlMissing => StatusCode::INTERNAL_SERVER_ERROR,
 			APIError::TranscodingUnavailable => StatusCode::NOT_IMPLEMENTED,
 			APIError::TranscodingFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
 			APIError::ThumbnailId3Decoding(_, _) => StatusCode::INTERNAL_SERVER_ERROR,

@@ -156,7 +156,7 @@ for (const provider of providers.filter((p) => enabledProviders.includes(p.name)
 			await provider.signIn(page, "bob", "bob-password");
 
 			await expect(page.getByRole("heading", { name: "Signed in as bob" })).toBeVisible();
-			const href = await page.getByRole("link", { name: "Open Polaris" }).getAttribute("href");
+			const href = await page.getByRole("link", { name: "Continue in Polaris" }).getAttribute("href");
 			const link = new URL(href!);
 			expect(link.protocol).toBe("polaris:");
 			expect(link.host).toBe("sso");
@@ -211,7 +211,7 @@ for (const provider of providers.filter((p) => enabledProviders.includes(p.name)
 			await provider.signIn(page, "mallory", "mallory-password");
 
 			await expect(page.getByRole("heading", { name: "Could not sign in" })).toBeVisible();
-			await expect(page.getByRole("link", { name: "Open Polaris" })).toHaveCount(0);
+			await expect(page.getByRole("link", { name: "Continue in Polaris" })).toHaveCount(0);
 		});
 
 		test("can be started from a direct link", async ({ page }) => {

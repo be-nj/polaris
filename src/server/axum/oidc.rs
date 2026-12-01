@@ -43,26 +43,17 @@ fn login_path(provider_name: &str) -> String {
 	format!("/api/oidc/{provider_name}/start")
 }
 
-/// Address this server is reached at by browsers. This is determined from the request
-/// (accounting for reverse proxies) unless specified in the server configuration.
-async fn get_public_url(app: &App, headers: &HeaderMap) -> String {
-	if let Some(public_url) = app.config_manager.get_public_url().await {
-		return public_url;
-	}
-
-	let read_header = |name: &str| {
-		headers
-			.get(name)
-			.and_then(|v| v.to_str().ok())
-			.and_then(|v| v.split(',').next())
-			.map(str::trim)
-			.filter(|v| !v.is_empty())
-	};
-	let scheme = read_header("x-forwarded-proto").unwrap_or("http");
-	let host = read_header("x-forwarded-host")
-		.or_else(|| read_header("host"))
-		.unwrap_or("localhost");
-	format!("{scheme}://{host}")
+/// Address this server is reached at by browsers, as specified in the server configuration.
+///
+/// This is deliberately not derived from the request (`Host`, `X-Forwarded-Host`, etc.):
+/// these headers are chosen by clients, which could otherwise make the identity provider
+/// send sign-in codes to a server of their choosing.
+async fn get_public_url(app: &App) -> Result<String, app::Error> {
+	app.config_manager
+		.get_public_url()
+		.await
+		.map(|url| url.trim_end_matches('/').to_owned())
+		.ok_or(app::Error::OidcPublicUrlMissing)
 }
 
 fn make_state_cookie(value: &str, max_age: u32, is_secure: bool) -> HeaderValue {
@@ -135,9 +126,23 @@ async fn get_start(
 	State(app): State<App>,
 	Path(provider): Path<String>,
 	Query(parameters): Query<StartParameters>,
-	headers: HeaderMap,
 ) -> Result<Response, APIError> {
-	let public_url = get_public_url(&app, &headers).await;
+	let is_known_provider = app
+		.config_manager
+		.get_oidc_providers()
+		.await
+		.iter()
+		.any(|p| p.name == provider);
+	if !is_known_provider {
+		return Err(APIError::OidcProviderNotFound);
+	}
+	let public_url = match get_public_url(&app).await {
+		Ok(url) => url,
+		Err(e) => {
+			error!("Could not start OpenID Connect sign-in with `{provider}`: {e}");
+			return Err(e.into());
+		}
+	};
 	let redirect_uri = format!("{public_url}/api/oidc/{provider}/callback");
 
 	let start = match &parameters.code_challenge {
@@ -163,10 +168,9 @@ async fn get_start(
 
 	let location = HeaderValue::from_str(&start.authorization_url)
 		.map_err(|_| APIError::OidcProviderFailure)?;
-	// The cookie ties the sign-in to the browser which started it. Without it, an attacker
-	// could trick someone into completing a sign-in the attacker started (login CSRF).
+	// The browser keeps the sign-in in progress until it comes back (see `complete_login`)
 	let cookie = make_state_cookie(
-		&start.state,
+		&start.pending_login,
 		STATE_COOKIE_LIFETIME_SECONDS,
 		public_url.starts_with("https://"),
 	);
@@ -214,17 +218,19 @@ async fn get_callback(
 	headers: HeaderMap,
 ) -> Response {
 	let result = complete_login(&app, &provider, parameters, &headers).await;
+	let public_url = get_public_url(&app).await.unwrap_or_default();
+	let server = public_url
+		.split_once("://")
+		.map(|(_, host)| host)
+		.unwrap_or(&public_url);
 	let mut response = match result {
-		Ok(login) => login_page(&login),
+		Ok(login) => login_page(&login, server),
 		Err(e) => error_page(e),
 	};
 
-	let public_url = get_public_url(&app, &headers).await;
+	let is_secure = public_url.starts_with("https://");
 	let headers = response.headers_mut();
-	headers.insert(
-		header::SET_COOKIE,
-		make_state_cookie("", 0, public_url.starts_with("https://")),
-	);
+	headers.insert(header::SET_COOKIE, make_state_cookie("", 0, is_secure));
 	headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 	headers.insert(
 		header::REFERRER_POLICY,
@@ -251,19 +257,24 @@ async fn complete_login(
 		return Err(APIError::OidcLoginExpired);
 	};
 
-	if read_state_cookie(headers) != Some(state.as_str()) {
+	// The sign-in in progress is kept in a cookie, which also ties it to the browser which
+	// started it. Without it, an attacker could trick someone into completing a sign-in the
+	// attacker started (login CSRF).
+	let Some(pending_login) = read_state_cookie(headers) else {
 		return Err(APIError::OidcLoginExpired);
-	}
+	};
 
 	match app
 		.oidc_manager
-		.complete_login(provider, &state, &code)
+		.complete_login(provider, &state, &code, pending_login)
 		.await
 	{
 		Ok(login) => Ok(login),
 		Err(e) => {
 			match &e {
-				app::Error::OidcLoginExpired | app::Error::OidcAccessDenied(_) => (),
+				app::Error::OidcLoginExpired
+				| app::Error::OidcAccessDenied(_)
+				| app::Error::OidcAccountNotLinked(_) => (),
 				e => error!("OpenID Connect sign-in with `{provider}` failed: {e}"),
 			}
 			Err(e.into())
@@ -332,30 +343,32 @@ async fn post_token(
 
 /// Page which stores the session where the Polaris web client expects to find it, then
 /// opens the web client. For sign-ins made on behalf of an app, the page opens the app.
-fn login_page(login: &oidc::Login) -> Response {
+fn login_page(login: &oidc::Login, server: &str) -> Response {
 	match &login.app_code {
-		Some(code) => app_login_page_html(&login.username, code).into_response(),
+		Some(code) => app_login_page_html(&login.username, code, server).into_response(),
 		None => login_page_html(login).into_response(),
 	}
 }
 
 /// Page which hands a sign-in over to the app which started it.
 ///
-/// Browsers may refuse to open apps without the user asking for it, which is why this is
-/// a page with a button rather than a redirection.
-fn app_login_page_html(username: &str, code: &str) -> Html<String> {
+/// The user has to confirm by pressing a button: the page never opens the app on its own.
+/// Any app can register to handle `polaris://` links and start a sign-in. When the user is
+/// already signed in at the provider, nothing else would stop such an app from silently
+/// obtaining a session. The page names the server and the account, so that users notice
+/// sign-ins they did not ask for.
+fn app_login_page_html(username: &str, code: &str, server: &str) -> Html<String> {
 	let query = form_urlencoded::Serializer::new(String::new())
 		.append_pair("code", code)
 		.finish();
 	let link = escape_html(&format!("{APP_LINK}?{query}"));
 	let username = escape_html(username);
+	let server = escape_html(server);
 	let body = format!(
-		r#"<h1>Signed in as {username}</h1>
-<p>Return to the Polaris app to continue.</p>
-<p><a id="open-app" class="button" href="{link}">Open Polaris</a></p>
-<script>
-window.location.replace(document.getElementById("open-app").href);
-</script>"#
+		r#"<h1>Sign in to the Polaris app?</h1>
+<p>An app on this device asks to use the music server <strong>{server}</strong> as <strong>{username}</strong>.</p>
+<p><a id="open-app" class="button" href="{link}">Continue in Polaris</a></p>
+<p><small>If you did not just sign in from the Polaris app, close this page.</small></p>"#
 	);
 	page("Polaris", &body)
 }
@@ -437,11 +450,14 @@ mod test {
 
 	#[test]
 	fn app_login_page_cannot_be_broken_out_of() {
-		let Html(html) =
-			app_login_page_html("<script>alert(1)</script>", "\"><script>alert(2)</script>");
-		assert_eq!(html.matches("<script>").count(), 1);
-		assert_eq!(html.matches("</script>").count(), 1);
-		assert!(html.contains("Signed in as &lt;script&gt;alert(1)&lt;/script&gt;"));
+		let Html(html) = app_login_page_html(
+			"<script>alert(1)</script>",
+			"\"><script>alert(2)</script>",
+			"<script>alert(3)</script>",
+		);
+		assert_eq!(html.matches("<script>").count(), 0);
+		assert!(html.contains("as <strong>&lt;script&gt;alert(1)&lt;/script&gt;</strong>"));
+		assert!(html.contains("<strong>&lt;script&gt;alert(3)&lt;/script&gt;</strong>"));
 		assert!(html.contains(r#"href="polaris://sso?code=%22%3E%3Cscript%3E"#));
 	}
 }

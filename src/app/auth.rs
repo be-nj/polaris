@@ -35,6 +35,17 @@ pub struct Authorization {
 	pub username: String,
 	pub scope: Scope,
 	pub generation: u32,
+	/// When the token stops being valid, in seconds since the Unix epoch. Tokens without
+	/// expiration (eg. obtained with a password) remain valid until the password changes.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub expires: Option<u64>,
+}
+
+pub fn now() -> u64 {
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.unwrap_or_default()
+		.as_secs()
 }
 
 pub fn checksum(input: &str) -> u32 {
@@ -94,6 +105,12 @@ pub fn decode_auth_token(
 		serde_json::from_slice(&authorization[..]).map_err(|_| Error::InvalidAuthToken)?;
 	if authorization.scope != scope {
 		return Err(Error::IncorrectAuthorizationScope);
+	}
+	if authorization
+		.expires
+		.is_some_and(|expires| now() >= expires)
+	{
+		return Err(Error::InvalidAuthToken);
 	}
 	Ok(authorization)
 }

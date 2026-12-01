@@ -24,6 +24,8 @@ initial_password = "local-user-password"
 name = "keycloak"
 display_name = "Keycloak"
 issuer = "http://keycloak.test:8080/realms/polaris"
+# The test containers talk to each other over a private network without TLS
+allow_insecure_http = true
 client_id = "polaris"
 client_secret = "keycloak-client-secret"
 role_claim = "realm_access.roles"
@@ -45,6 +47,7 @@ ca_file = "/certs/ca.crt"
 name = "authentik"
 display_name = "authentik"
 issuer = "http://authentik.test:9000/application/o/polaris/"
+allow_insecure_http = true
 client_id = "polaris"
 client_secret = "authentik-client-secret"
 allowed_roles = ["polaris-users"]

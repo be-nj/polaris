@@ -93,6 +93,10 @@ pub enum APIError {
 	OidcInvalidCodeChallenge,
 	#[error("Your account is not allowed to use this server")]
 	OidcAccessDenied,
+	#[error("A user with your name already exists on this server, but is not linked to your single sign-on account. Ask an administrator to link them.")]
+	OidcAccountNotLinked,
+	#[error("Single sign-on is not set up correctly on this server: `public_url` must be set in its configuration")]
+	OidcPublicUrlMissing,
 	#[error("Audio transcoding is not available on this server")]
 	TranscodingUnavailable,
 	#[error("Could not transcode audio file: {0}")]
@@ -144,6 +148,8 @@ impl From<app::Error> for APIError {
 			app::Error::OidcLoginExpired => APIError::OidcLoginExpired,
 			app::Error::OidcInvalidCodeChallenge => APIError::OidcInvalidCodeChallenge,
 			app::Error::OidcAccessDenied(_) => APIError::OidcAccessDenied,
+			app::Error::OidcAccountNotLinked(_) => APIError::OidcAccountNotLinked,
+			app::Error::OidcPublicUrlMissing => APIError::OidcPublicUrlMissing,
 			app::Error::TranscodingUnavailable => APIError::TranscodingUnavailable,
 			app::Error::Transcoding(p) => APIError::TranscodingFailed(p),
 			app::Error::MediaDecode(e) => APIError::AudioDecoding(e),

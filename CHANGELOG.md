@@ -17,6 +17,15 @@
 - Added a `scan_exclude_pattern` setting to skip files and directories while scanning the collection (eg. Synology `@eaDir` or ZFS `.zfs` folders).
 - ⚠️ Hidden files and directories (names starting with `.`) are no longer indexed by default. Set `scan_exclude_pattern = ""` to restore the previous behavior.
 - Authentication tokens are now invalidated when a user changes their password.
+- ⚠️ Single sign-on security fixes:
+  - Users are now recognized by their identifier at the provider (`sub`) instead of their name, so that choosing the name of an existing user at the provider (eg. through self-registration) no longer grants access to their account. Signing in as an existing user who was not created through the provider is refused, unless the new `link_existing_users` setting of the provider is on. Users created through single sign-on before this change are not linked yet: turn on `link_existing_users` until they have all signed in once.
+  - `public_url` is now required for single sign-on. It is no longer derived from the `Host` and `X-Forwarded-*` headers of requests, which clients can choose and could use to have sign-in codes sent elsewhere.
+  - The signatures of ID tokens are verified against the keys published by the provider (`jwks_uri`). Providers reached over plain HTTP are refused unless the new `allow_insecure_http` setting is on, except on localhost.
+  - Sessions obtained through single sign-on now expire, after 30 days by default (new `session_lifetime_days` setting).
+  - Sign-ins on behalf of apps now ask the user to confirm before opening the app.
+  - Sign-ins in progress are no longer stored by the server, which anyone could fill up to prevent others from signing in.
+  - When single sign-on is configured, a server without users is no longer open to everyone for its initial setup.
+  - `email` can only be used as `username_claim` with providers which mark addresses as verified (`email_verified`).
 
 ### General
 
