@@ -155,7 +155,9 @@ for (const provider of providers.filter((p) => enabledProviders.includes(p.name)
 			await page.goto(`/api/oidc/${provider.name}/start?code_challenge=${codeChallenge}`);
 			await provider.signIn(page, "bob", "bob-password");
 
-			await expect(page.getByRole("heading", { name: "Signed in as bob" })).toBeVisible();
+			// The app is only opened once the user confirms
+			await expect(page.getByRole("heading", { name: "Sign in to the Polaris app?" })).toBeVisible();
+			await expect(page.getByText("as bob")).toBeVisible();
 			const href = await page.getByRole("link", { name: "Continue in Polaris" }).getAttribute("href");
 			const link = new URL(href!);
 			expect(link.protocol).toBe("polaris:");

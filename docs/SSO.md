@@ -128,7 +128,7 @@ admin_roles = ["admins"]
 
 Tested with authentik 2026.8. In the authentik admin interface:
 
-1. Create an **OAuth2/OpenID Provider**: client type _Confidential_, redirect URI `https://polaris.example.com/api/oidc/authentik/callback` (strict matching), and the default scopes (`openid`, `profile`, `email`). Note its client ID and client secret.
+1. Create an **OAuth2/OpenID Provider**: client type _Confidential_, redirect URI `https://polaris.example.com/api/oidc/authentik/callback` (strict matching), and the default scopes (`openid`, `profile`, `email`). Select a **Signing Key** (for example _authentik Self-signed Certificate_): without one, authentik signs tokens with the client secret, which Polaris does not accept. Note its client ID and client secret.
 2. Create an **Application** using this provider. Its slug is part of the issuer address below.
 
 In the Polaris configuration:

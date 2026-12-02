@@ -22,6 +22,9 @@ initial_password = "local-user-password"
 
 [[oidc_providers]]
 name = "keycloak"
+# The same test users (alice, bob) exist at every provider, and whichever provider they sign in
+# with first creates them. The test providers only have users set up by administrators.
+link_existing_users = true
 display_name = "Keycloak"
 issuer = "http://keycloak.test:8080/realms/polaris"
 # The test containers talk to each other over a private network without TLS
@@ -34,6 +37,7 @@ admin_roles = ["polaris-admins"]
 
 [[oidc_providers]]
 name = "authelia"
+link_existing_users = true
 display_name = "Authelia"
 issuer = "https://authelia.test:9091"
 client_id = "polaris"
@@ -45,6 +49,7 @@ ca_file = "/certs/ca.crt"
 
 [[oidc_providers]]
 name = "authentik"
+link_existing_users = true
 display_name = "authentik"
 issuer = "http://authentik.test:9000/application/o/polaris/"
 allow_insecure_http = true
