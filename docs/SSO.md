@@ -194,6 +194,15 @@ The page shown after a failed sign-in is deliberately short on details. The Pola
 
 - _"redirect URI mismatch"_ errors at the provider usually mean that `public_url` does not match the address registered at the provider.
 - _"`public_url` must be set"_: single sign-on requires it, see above.
-- _"A user with your name already exists on this server, but is not linked to your single sign-on account"_: see `link_existing_users` above. After upgrading from a version which matched users by name, users created through single sign-on before the upgrade are not linked yet. Turn on `link_existing_users` until they have all signed in once, then turn it off again.
+- _"A user with your name already exists on this server, but is not linked to your single sign-on account"_: see `link_existing_users` above. After upgrading from a version which matched users by name, users created through single sign-on before the upgrade are not linked yet. Turn on `link_existing_users` until they have all signed in once, then turn it off again. Alternatively, link a single user by hand: the log line for the refused sign-in names the provider and the `subject` of the account, which can be added to the user in the configuration file:
+
+  ```toml
+  [[users]]
+  name = "alice"
+  # ...
+  [[users.oidc_identities]]
+  provider = "keycloak"
+  subject = "the-subject-from-the-log"
+  ```
 - _"The `preferred_username` claim is missing"_ in the log lists the claims the provider did send. Pick one of them as `username_claim`, or configure the provider to release the missing claim.
 - If `allowed_roles` or `admin_roles` do not seem to apply, the log line for the rejected sign-in shows the roles Polaris found in `role_claim`. Many providers only send groups when an additional scope (often `groups`) is requested.
