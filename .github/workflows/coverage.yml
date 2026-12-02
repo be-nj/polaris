@@ -9,6 +9,8 @@ jobs:
   test:
     name: Measure Test Coverage
     runs-on: ubuntu-latest
+    env:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
     steps:
       - name: Checkout Polaris
@@ -20,10 +22,12 @@ jobs:
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Gather coverage results
         run: cargo llvm-cov --codecov --output-path codecov.json
+      # Only where a Codecov token is configured (not in forks without one)
       - name: Upload Results
+        if: env.CODECOV_TOKEN != ''
         uses: codecov/codecov-action@v5
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+          token: ${{ env.CODECOV_TOKEN }}
           files: codecov.json
           fail_ci_if_error: true
           verbose: true
