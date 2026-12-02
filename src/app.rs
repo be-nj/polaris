@@ -7,16 +7,19 @@ use rand::RngCore;
 
 use crate::paths::Paths;
 
+pub mod artist_image;
 pub mod auth;
 pub mod config;
 pub mod ddns;
 pub mod formats;
 pub mod index;
 pub mod ndb;
+pub mod oidc;
 pub mod peaks;
 pub mod playlist;
 pub mod scanner;
 pub mod thumbnail;
+pub mod transcode;
 
 #[cfg(test)]
 pub mod test;
@@ -50,6 +53,11 @@ pub enum Error {
 	Image(PathBuf, image::error::ImageError),
 	#[error("This file format is not supported: {0}")]
 	UnsupportedFormat(&'static str),
+
+	#[error("Audio transcoding requires ffmpeg, which could not be found on this system")]
+	TranscodingUnavailable,
+	#[error("Could not transcode audio file: {0}")]
+	Transcoding(PathBuf),
 
 	#[error("No tracks found in audio file: {0}")]
 	MediaEmpty(PathBuf),
@@ -85,8 +93,28 @@ pub enum Error {
 	MiscSettingsNotFound,
 	#[error("Index album art pattern is not a valid regex")]
 	IndexAlbumArtPatternInvalid,
+	#[error("Scan exclude pattern is not a valid regex")]
+	ScanExcludePatternInvalid,
 	#[error("DDNS update URL is invalid")]
 	DDNSUpdateURLInvalid,
+	#[error("Configuration of OpenID Connect provider `{0}` is invalid: {1}")]
+	OidcProviderInvalid(String, String),
+	#[error("Unknown OpenID Connect provider")]
+	OidcProviderNotFound,
+	#[error("Could not communicate with OpenID Connect provider: {0}")]
+	OidcProviderUnreachable(String),
+	#[error("OpenID Connect provider returned an invalid response: {0}")]
+	OidcInvalidResponse(String),
+	#[error("This sign-in attempt has expired or was already completed")]
+	OidcLoginExpired,
+	#[error("The code challenge is not a base64url-encoded SHA-256 hash")]
+	OidcInvalidCodeChallenge,
+	#[error("User `{0}` is not allowed to sign in")]
+	OidcAccessDenied(String),
+	#[error("User `{0}` already exists and was not created through this single sign-on provider. Ask an administrator to link the accounts.")]
+	OidcAccountNotLinked(String),
+	#[error("Single sign-on requires `public_url` to be set in the configuration file")]
+	OidcPublicUrlMissing,
 
 	#[error("Could not deserialize configuration: `{0}`")]
 	ConfigDeserialization(toml::de::Error),
@@ -109,6 +137,10 @@ pub enum Error {
 	DirectoryNotFound(PathBuf),
 	#[error("Artist not found")]
 	ArtistNotFound,
+	#[error("No picture is available for this artist")]
+	ArtistImageNotFound,
+	#[error("Could not look up a picture for artist `{0}`: {1}")]
+	ArtistImageLookup(String, String),
 	#[error("Album not found")]
 	AlbumNotFound,
 	#[error("Genre not found")]
@@ -160,9 +192,12 @@ pub struct App {
 	pub scanner: scanner::Scanner,
 	pub index_manager: index::Manager,
 	pub config_manager: config::Manager,
+	pub oidc_manager: oidc::Manager,
 	pub peaks_manager: peaks::Manager,
 	pub playlist_manager: playlist::Manager,
 	pub thumbnail_manager: thumbnail::Manager,
+	pub transcode_manager: transcode::Manager,
+	pub artist_image_manager: artist_image::Manager,
 }
 
 impl App {
@@ -185,6 +220,7 @@ impl App {
 
 		let config_manager = config::Manager::new(&paths.config_file_path, auth_secret).await?;
 		let ddns_manager = ddns::Manager::new(config_manager.clone());
+		let oidc_manager = oidc::Manager::new(config_manager.clone());
 		let ndb_manager = ndb::Manager::new(&paths.data_dir_path)?;
 		let index_manager = index::Manager::new(&paths.data_dir_path).await?;
 		let scanner = scanner::Scanner::new(index_manager.clone(), config_manager.clone()).await?;
@@ -193,6 +229,21 @@ impl App {
 			playlist::Manager::new(config_manager.clone(), index_manager.clone(), ndb_manager);
 		let thumbnail_manager = thumbnail::Manager::new(thumbnails_dir_path);
 
+		let ffmpeg_path = std::env::var_os("POLARIS_FFMPEG_PATH")
+			.map(PathBuf::from)
+			.unwrap_or_else(|| PathBuf::from("ffmpeg"));
+		let transcode_manager = transcode::Manager::new(
+			paths.cache_dir_path.join("transcodes"),
+			ffmpeg_path,
+			config_manager.clone(),
+		);
+
+		let artist_image_manager = artist_image::Manager::new(
+			paths.cache_dir_path.join("artist_images"),
+			config_manager.clone(),
+			index_manager.clone(),
+		);
+
 		let app = Self {
 			socket_address,
 			web_dir_path: paths.web_dir_path,
@@ -200,9 +251,12 @@ impl App {
 			scanner,
 			index_manager,
 			config_manager,
+			oidc_manager,
 			peaks_manager,
 			playlist_manager,
 			thumbnail_manager,
+			transcode_manager,
+			artist_image_manager,
 		};
 
 		Ok(app)

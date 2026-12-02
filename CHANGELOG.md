@@ -4,10 +4,32 @@
 
 ### Server
 
+- Added single sign-on through OpenID Connect providers such as Authelia, authentik or Keycloak, with optional role-based access and administrator mapping. See the [documentation](docs/SSO.md).
+- Apps can sign users in through single sign-on providers: a sign-in started with a `code_challenge` ends by opening a `polaris://sso` link with a single-use code, which the app exchanges for its session with the new `/oidc/token` endpoint. See the [documentation](docs/SSO.md#mobile-apps).
+- Single sign-on can return to a specific page afterwards: the sign-in link accepts a `return_to` location within the Polaris server. The web client in the Docker image uses this (and does the same for password sign-ins), so that opening a link to a song or album while signed out leads to that page after signing in.
+- Added on-demand audio transcoding to `mp3`, `opus` or `aac`, using FFmpeg when it is installed. The `/audio` endpoint accepts new `format` and `bitrate` parameters, and the new `/transcoding` endpoint reports whether transcoding is available. See the [documentation](docs/TRANSCODING.md).
+- Added support for the Subsonic API (with OpenSubsonic extensions) under `/rest`, allowing third-party Subsonic clients (including web-based ones, thanks to CORS support on these endpoints) to connect to Polaris. See the [documentation](docs/SUBSONIC.md) for setup instructions and limitations.
+- Added pictures of artists, read from an image (`artist.jpg` or `folder.jpg` by default, see the new `artist_art_pattern` setting) in the directory holding the albums of an artist. Artists returned by the API have a new `artwork` field, and artists of the Subsonic API have a `coverArt`. See the [documentation](docs/CONFIGURATION.md#pictures-of-artists).
+- Artists without a picture in the collection can get one looked up online, in the Deezer catalog, when the new `fetch_artist_images` setting is enabled. This sends the names of these artists to Deezer. The new `/artist/{name}/thumbnail` endpoint serves the picture of an artist wherever it comes from, and so does the `coverArt` of artists of the Subsonic API. The web client in the Docker image now also shows pictures in its lists of artists.
+- Album art embedded in `ogg` (Vorbis) and `opus` files is now supported.
+- ⚠️ The default `album_art_pattern` now also recognizes images named `cover`, `front` or `album`, in addition to `folder`. It no longer matches file names which merely contain `Folder.jpg` (eg. `MyFolder.jpg`). When several images match, the first one in alphabetical order is used, instead of an arbitrary one.
+- Songs in a directory holding one disc of an album (eg. `CD1` or `Disc 2`) now use the album art found in the directory above when they have none of their own.
+- Added a `scan_exclude_pattern` setting to skip files and directories while scanning the collection (eg. Synology `@eaDir` or ZFS `.zfs` folders).
+- ⚠️ Hidden files and directories (names starting with `.`) are no longer indexed by default. Set `scan_exclude_pattern = ""` to restore the previous behavior.
 - Authentication tokens are now invalidated when a user changes their password.
+- ⚠️ Single sign-on security fixes:
+  - Users are now recognized by their identifier at the provider (`sub`) instead of their name, so that choosing the name of an existing user at the provider (eg. through self-registration) no longer grants access to their account. Signing in as an existing user who was not created through the provider is refused, unless the new `link_existing_users` setting of the provider is on. Users created through single sign-on before this change are not linked yet: turn on `link_existing_users` until they have all signed in once.
+  - `public_url` is now required for single sign-on. It is no longer derived from the `Host` and `X-Forwarded-*` headers of requests, which clients can choose and could use to have sign-in codes sent elsewhere.
+  - The signatures of ID tokens are verified against the keys published by the provider (`jwks_uri`). Providers reached over plain HTTP are refused unless the new `allow_insecure_http` setting is on, except on localhost.
+  - Sessions obtained through single sign-on now expire, after 30 days by default (new `session_lifetime_days` setting).
+  - Sign-ins on behalf of apps now ask the user to confirm before opening the app.
+  - Sign-ins in progress are no longer stored by the server, which anyone could fill up to prevent others from signing in.
+  - When single sign-on is configured, a server without users is no longer open to everyone for its initial setup.
+  - `email` can only be used as `username_claim` with providers which mark addresses as verified (`email_verified`).
 
 ### General
 
+- This repository now contains a `Dockerfile` and a `docker-compose.yml` to run Polaris (server, web client and FFmpeg) with Docker. See the [documentation](docs/DOCKER.md).
 - Docker images are now published on [Docker Hub](https://hub.docker.com/r/agersant/polaris) and maintained in the [agersant/polaris-docker](https://github.com/agersant/polaris-docker/) repository. Thank you @ogarcia for all the years maintaining `docker-polaris`.
 
 ### Server

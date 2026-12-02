@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use axum::{
 	extract::{multipart::MultipartError, DefaultBodyLimit, Multipart, Path, Query, State},
-	response::IntoResponse,
+	response::{IntoResponse, Response},
 	routing::get,
 	Json,
 };
@@ -16,7 +16,10 @@ use tower_http::{compression::CompressionLayer, CompressionLevel};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
-	app::{auth, config, ddns, index, peaks, playlist, scanner, thumbnail, App},
+	app::{
+		artist_image, auth, config, ddns, index, peaks, playlist, scanner, thumbnail, transcode,
+		App,
+	},
 	server::{
 		dto, error::APIError, APIMajorVersion, API_ARRAY_SEPARATOR, API_MAJOR_VERSION,
 		API_MINOR_VERSION,
@@ -24,9 +27,13 @@ use crate::{
 };
 
 use super::auth::{AdminRights, Auth};
+use super::media;
+use super::oidc;
 
 pub fn router() -> OpenApiRouter<App> {
 	OpenApiRouter::new()
+		// Single sign-on
+		.merge(oidc::router())
 		// Configuration
 		.routes(routes!(get_version))
 		.routes(routes!(get_initial_setup))
@@ -50,6 +57,7 @@ pub fn router() -> OpenApiRouter<App> {
 		.routes(routes!(get_random_albums))
 		.routes(routes!(get_artists))
 		.routes(routes!(get_artist))
+		.routes(routes!(get_artist_thumbnail))
 		.routes(routes!(get_album))
 		.routes(routes!(get_genres))
 		.routes(routes!(get_genre))
@@ -72,6 +80,7 @@ pub fn router() -> OpenApiRouter<App> {
 		// Layers
 		.layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
 		.layer(DefaultBodyLimit::max(10 * 1024 * 1024)) // 10MB
+		.routes(routes!(get_transcoding))
 		// Uncompressed
 		.routes(routes!(get_audio))
 }
@@ -144,6 +153,11 @@ async fn get_settings(
 			.as_ref()
 			.map(http::Uri::to_string)
 			.unwrap_or_default(),
+		scan_exclude_pattern: config_manager
+			.get_scan_exclude_pattern()
+			.await
+			.map(|r| r.as_str().to_owned())
+			.unwrap_or_default(),
 	};
 	Ok(Json(settings))
 }
@@ -170,6 +184,13 @@ async fn put_settings(
 			return Err(APIError::InvalidAlbumArtPattern);
 		};
 		config_manager.set_index_album_art_pattern(regex).await?;
+	}
+
+	if let Some(pattern) = new_settings.scan_exclude_pattern {
+		let Ok(regex) = Regex::new(pattern.trim()) else {
+			return Err(APIError::InvalidScanExcludePattern);
+		};
+		config_manager.set_scan_exclude_pattern(regex).await?;
 	}
 
 	if let Some(url_string) = new_settings.ddns_update_url {
@@ -615,6 +636,52 @@ async fn get_artist(
 ) -> Result<Json<dto::Artist>, APIError> {
 	let artist = index_manager.get_artist(name).await?.into();
 	Ok(Json(artist))
+}
+
+#[utoipa::path(
+	get,
+	path = "/artist/{name}/thumbnail",
+	tag = "Media",
+	description = "Serves a picture of an artist. This is an image file found in the directory named after the artist in the collection (`artist.jpg` or `folder.jpg`), or when there is none and the `fetch_artist_images` setting is enabled, a picture looked up online. Responds with status 404 when no picture is available.\n\nThis endpoint supports HTTP range requests to facilitate streaming.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	params(
+		("name", example = "Claude Frank"),
+		dto::ThumbnailOptions
+	),
+	responses(
+		(status = 206, body = [u8]),
+		(status = 200, body = [u8]),
+		(status = 404),
+	)
+)]
+async fn get_artist_thumbnail(
+	_auth: Auth,
+	State(artist_image_manager): State<artist_image::Manager>,
+	State(thumbnails_manager): State<thumbnail::Manager>,
+	Path(name): Path<String>,
+	Query(options_input): Query<dto::ThumbnailOptions>,
+	range: Option<TypedHeader<Range>>,
+) -> Result<impl IntoResponse, APIError> {
+	let options = thumbnail::Options::from(options_input);
+	let image_path = artist_image_manager.get_image(&name).await?;
+
+	let thumbnail_path = thumbnails_manager
+		.get_thumbnail(&image_path, &options)
+		.await?;
+
+	let Ok(file) = tokio::fs::File::open(thumbnail_path).await else {
+		return Err(APIError::ThumbnailFileIO);
+	};
+
+	let Ok(body) = KnownSize::file(file).await else {
+		return Err(APIError::ThumbnailFileIO);
+	};
+
+	let range = range.map(|TypedHeader(r)| r);
+	Ok(Ranged::new(range, body))
 }
 
 #[utoipa::path(
@@ -1089,35 +1156,66 @@ async fn import_playlists(
 	get,
 	path = "/audio/{*path}",
 	tag = "Media",
-	description = "Serves a music file.\n\nThis endpoint supports HTTP range requests to facilitate streaming.",
+	description = "Serves a music file.\n\nThis endpoint supports HTTP range requests to facilitate streaming.\n\nWhen a `format` is specified, the song is converted to this format and bitrate before being served, which reduces the amount of data transferred. Songs which are already compressed to the requested bitrate or less are served unmodified; the `Content-Type` response header indicates what is being served. While a song is converted for the first time, the response has no `Content-Length` and range requests are only possible from the start of the file.\n\nRequesting a `format` yields a `501` status when transcoding is not available on this server (see `/transcoding`).",
 	security(
 		("auth_token" = []),
 		("auth_query_param" = []),
 	),
-	params(("path", allow_reserved, example = "my_music/beethoven/moonlight_sonata.mp3")),
+	params(
+		("path", allow_reserved, example = "my_music/beethoven/moonlight_sonata.mp3"),
+		dto::AudioOptions
+	),
 	responses(
 		(status = 206, body = [u8]),
 		(status = 200, body = [u8]),
+		(status = 501),
 	)
 )]
 async fn get_audio(
 	_auth: Auth,
-	State(config_manager): State<config::Manager>,
+	State(app): State<App>,
 	Path(path): Path<PathBuf>,
+	Query(options): Query<dto::AudioOptions>,
 	range: Option<TypedHeader<Range>>,
-) -> Result<impl IntoResponse, APIError> {
-	let audio_path = config_manager.resolve_virtual_path(&path).await?;
-
-	let Ok(file) = tokio::fs::File::open(audio_path).await else {
-		return Err(APIError::AudioFileIO);
-	};
-
-	let Ok(body) = KnownSize::file(file).await else {
-		return Err(APIError::AudioFileIO);
-	};
-
+) -> Result<Response, APIError> {
+	let audio_path = app.config_manager.resolve_virtual_path(&path).await?;
 	let range = range.map(|TypedHeader(r)| r);
-	Ok(Ranged::new(range, body))
+
+	if let Some(options) = options.into_transcode_options() {
+		let response = media::transcoded(&app, &path, &audio_path, &options, range.clone()).await?;
+		if let Some(response) = response {
+			return Ok(response);
+		}
+	}
+
+	media::file(&audio_path, range)
+		.await
+		.or(Err(APIError::AudioFileIO))
+}
+
+#[utoipa::path(
+	get,
+	path = "/transcoding",
+	tag = "Media",
+	description = "Describes the ability of this server to convert songs to other formats and bitrates when serving them from the `/audio` endpoint.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	responses(
+		(status = 200, body = dto::TranscodingSupport),
+	),
+)]
+async fn get_transcoding(
+	_auth: Auth,
+	State(transcode_manager): State<transcode::Manager>,
+) -> Json<dto::TranscodingSupport> {
+	let available = transcode_manager.is_available().await;
+	let formats = match available {
+		true => transcode::Format::ALL.into_iter().map(Into::into).collect(),
+		false => Vec::new(),
+	};
+	Json(dto::TranscodingSupport { available, formats })
 }
 
 #[utoipa::path(

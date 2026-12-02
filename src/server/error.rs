@@ -29,6 +29,8 @@ pub enum APIError {
 	DirectoryNotFound(PathBuf),
 	#[error("Artist not found")]
 	ArtistNotFound,
+	#[error("No picture is available for this artist")]
+	ArtistImageNotFound,
 	#[error("Album not found")]
 	AlbumNotFound,
 	#[error("Genre not found")]
@@ -55,6 +57,8 @@ pub enum APIError {
 	Internal,
 	#[error("Could not parse album art pattern")]
 	InvalidAlbumArtPattern,
+	#[error("Could not parse scan exclude pattern")]
+	InvalidScanExcludePattern,
 	#[error("Could not parse DDNS update URL")]
 	InvalidDDNSURL,
 	#[error("File I/O error for `{0}`:\n\n{1}")]
@@ -79,6 +83,24 @@ pub enum APIError {
 	ThumbnailFlacDecoding(PathBuf, metaflac::Error),
 	#[error("Thumbnail file could not be opened")]
 	ThumbnailFileIO,
+	#[error("Unknown single sign-on provider")]
+	OidcProviderNotFound,
+	#[error("The single sign-on provider could not be reached or returned an invalid response")]
+	OidcProviderFailure,
+	#[error("This sign-in attempt has expired or was already completed")]
+	OidcLoginExpired,
+	#[error("The code challenge is not a base64url-encoded SHA-256 hash")]
+	OidcInvalidCodeChallenge,
+	#[error("Your account is not allowed to use this server")]
+	OidcAccessDenied,
+	#[error("A user with your name already exists on this server, but is not linked to your single sign-on account. Ask an administrator to link them.")]
+	OidcAccountNotLinked,
+	#[error("Single sign-on is not set up correctly on this server: `public_url` must be set in its configuration")]
+	OidcPublicUrlMissing,
+	#[error("Audio transcoding is not available on this server")]
+	TranscodingUnavailable,
+	#[error("Could not transcode audio file: {0}")]
+	TranscodingFailed(PathBuf),
 	#[error("Could not decode thumbnail from ID3 tag in `{0}`:\n\n{1}")]
 	ThumbnailId3Decoding(PathBuf, id3::Error),
 	#[error("Could not decode image thumbnail in `{0}`:\n\n{1}")]
@@ -119,6 +141,17 @@ impl From<app::Error> for APIError {
 			app::Error::UnsupportedFormat(f) => APIError::UnsupportedThumbnailFormat(f),
 
 			app::Error::MediaEmpty(p) => APIError::AudioEmpty(p),
+			app::Error::OidcProviderInvalid(_, _) => APIError::Internal,
+			app::Error::OidcProviderNotFound => APIError::OidcProviderNotFound,
+			app::Error::OidcProviderUnreachable(_) => APIError::OidcProviderFailure,
+			app::Error::OidcInvalidResponse(_) => APIError::OidcProviderFailure,
+			app::Error::OidcLoginExpired => APIError::OidcLoginExpired,
+			app::Error::OidcInvalidCodeChallenge => APIError::OidcInvalidCodeChallenge,
+			app::Error::OidcAccessDenied(_) => APIError::OidcAccessDenied,
+			app::Error::OidcAccountNotLinked(_) => APIError::OidcAccountNotLinked,
+			app::Error::OidcPublicUrlMissing => APIError::OidcPublicUrlMissing,
+			app::Error::TranscodingUnavailable => APIError::TranscodingUnavailable,
+			app::Error::Transcoding(p) => APIError::TranscodingFailed(p),
 			app::Error::MediaDecode(e) => APIError::AudioDecoding(e),
 			app::Error::MediaDecoder(e) => APIError::AudioDecoding(e),
 			app::Error::MediaPacket(e) => APIError::AudioDecoding(e),
@@ -138,6 +171,7 @@ impl From<app::Error> for APIError {
 			app::Error::MiscSettingsNotFound => APIError::Internal,
 			app::Error::DDNSUpdateURLInvalid => APIError::InvalidDDNSURL,
 			app::Error::IndexAlbumArtPatternInvalid => APIError::InvalidAlbumArtPattern,
+			app::Error::ScanExcludePatternInvalid => APIError::InvalidScanExcludePattern,
 
 			app::Error::ConfigDeserialization(_) => APIError::Internal,
 			app::Error::ConfigSerialization(_) => APIError::Internal,
@@ -149,6 +183,8 @@ impl From<app::Error> for APIError {
 			app::Error::UserNotFound => APIError::UserNotFound,
 			app::Error::DirectoryNotFound(d) => APIError::DirectoryNotFound(d),
 			app::Error::ArtistNotFound => APIError::ArtistNotFound,
+			app::Error::ArtistImageNotFound => APIError::ArtistImageNotFound,
+			app::Error::ArtistImageLookup(_, _) => APIError::ArtistImageNotFound,
 			app::Error::AlbumNotFound => APIError::AlbumNotFound,
 			app::Error::GenreNotFound => APIError::GenreNotFound,
 			app::Error::SongNotFound => APIError::SongNotFound,

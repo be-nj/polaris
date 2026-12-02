@@ -1997,6 +1997,7 @@ dependencies = [
  "axum-extra 0.12.5",
  "axum-range",
  "axum-test",
+ "base64",
  "bitcode",
  "branca",
  "bytes",
@@ -2005,6 +2006,8 @@ dependencies = [
  "daemonize",
  "embed-resource",
  "enum-map",
+ "form_urlencoded",
+ "futures-util",
  "getopts",
  "headers",
  "http",
@@ -2032,10 +2035,12 @@ dependencies = [
  "rand 0.8.5",
  "rayon",
  "regex",
+ "ring",
  "sd-notify",
  "serde",
  "serde_derive",
  "serde_json",
+ "sha2",
  "simplelog",
  "symphonia",
  "thiserror 2.0.18",
@@ -2562,6 +2567,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "signal-hook-registry"
+version = "1.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
+dependencies = [
+ "errno",
+ "libc",
+]
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3024,6 +3039,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

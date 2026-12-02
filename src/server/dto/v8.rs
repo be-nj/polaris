@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::app::{config, index, peaks, playlist, scanner, thumbnail};
+use crate::app::{config, index, peaks, playlist, scanner, thumbnail, transcode};
 use std::{collections::HashMap, convert::From, path::PathBuf, time::UNIX_EPOCH};
 
 #[derive(PartialEq, Eq, Debug, Serialize, Deserialize, ToSchema)]
@@ -38,6 +38,28 @@ pub struct Authorization {
 	pub is_admin: bool,
 }
 
+/// A single sign-on provider users can sign in with
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OidcProvider {
+	#[schema(examples("authelia"))]
+	pub name: String,
+	/// User-facing name of the provider
+	#[schema(examples("Authelia"))]
+	pub display_name: String,
+	/// Location to send the browser of the user to in order to sign in with this provider
+	#[schema(examples("/api/oidc/authelia/start"))]
+	pub login_url: String,
+}
+
+/// Exchanges the code an app received at the end of a single sign-on for its session
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct OidcCodeExchange {
+	/// Code the app received through its `polaris://sso` link
+	pub code: String,
+	/// The secret whose hash the app passed as `code_challenge` when starting to sign in
+	pub code_verifier: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct AuthQueryParameters {
 	#[schema(
@@ -60,6 +82,59 @@ impl From<ThumbnailOptions> for thumbnail::Options {
 		options.pad_to_square = dto.pad.unwrap_or(options.pad_to_square);
 		options
 	}
+}
+
+#[derive(Serialize, Deserialize, IntoParams, ToSchema)]
+pub struct AudioOptions {
+	/// Audio format to convert the song to. When omitted, the song is served as it exists on disk.
+	pub format: Option<TranscodeFormat>,
+	/// Target bitrate of the converted audio, in kilobits per second.
+	#[schema(examples(128))]
+	pub bitrate: Option<u32>,
+}
+
+impl AudioOptions {
+	pub fn into_transcode_options(self) -> Option<transcode::Options> {
+		self.format
+			.map(|format| transcode::Options::new(format.into(), self.bitrate))
+	}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(example = "mp3")]
+pub enum TranscodeFormat {
+	Mp3,
+	Opus,
+	Aac,
+}
+
+impl From<TranscodeFormat> for transcode::Format {
+	fn from(format: TranscodeFormat) -> Self {
+		match format {
+			TranscodeFormat::Mp3 => Self::Mp3,
+			TranscodeFormat::Opus => Self::Opus,
+			TranscodeFormat::Aac => Self::Aac,
+		}
+	}
+}
+
+impl From<transcode::Format> for TranscodeFormat {
+	fn from(format: transcode::Format) -> Self {
+		match format {
+			transcode::Format::Mp3 => Self::Mp3,
+			transcode::Format::Opus => Self::Opus,
+			transcode::Format::Aac => Self::Aac,
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TranscodingSupport {
+	/// Whether this server is able to convert audio to other formats and bitrates.
+	pub available: bool,
+	/// Formats audio can be converted to. Empty when transcoding is not available.
+	pub formats: Vec<TranscodeFormat>,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, ToSchema)]
@@ -189,18 +264,26 @@ impl From<config::MountDir> for MountDir {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct NewSettings {
-	#[schema(examples("Folder.(jpeg|jpg|png)"))]
+	#[schema(examples(r"^(folder|cover|front|album)\.(jpeg|jpg|png)$"))]
 	pub album_art_pattern: Option<String>,
 	#[schema(examples("https://myddnsprovider.com?token=abcdef"))]
 	pub ddns_update_url: Option<String>,
+	/// Files and directories whose name matches this regular expression are not indexed. An empty string disables exclusion.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schema(examples(r"^(\.|@eaDir$)"))]
+	pub scan_exclude_pattern: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Settings {
-	#[schema(examples("Folder.(jpeg|jpg|png)"))]
+	#[schema(examples(r"^(folder|cover|front|album)\.(jpeg|jpg|png)$"))]
 	pub album_art_pattern: String,
 	#[schema(examples("https://myddnsprovider.com?token=abcdef"))]
 	pub ddns_update_url: String,
+	/// Files and directories whose name matches this regular expression are not indexed. Empty when exclusion is disabled.
+	#[serde(default)]
+	#[schema(examples(r"^\."))]
+	pub scan_exclude_pattern: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -412,6 +495,10 @@ impl From<index::Genre> for Genre {
 pub struct ArtistHeader {
 	#[schema(examples("Stratovarius", "Parov Stelar"))]
 	pub name: String,
+	/// Picture of the artist, to be requested through the `/thumbnail` endpoint
+	#[schema(value_type = Option<String>, examples("my_music/Stratovarius/artist.jpg"))]
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub artwork: Option<PathBuf>,
 	#[schema(examples(0, 5))]
 	pub num_albums_as_performer: u32,
 	#[schema(examples(0, 5))]
@@ -430,6 +517,7 @@ impl From<index::ArtistHeader> for ArtistHeader {
 	fn from(a: index::ArtistHeader) -> Self {
 		Self {
 			name: a.name.to_string(),
+			artwork: a.artwork,
 			num_albums_as_performer: a.num_albums_as_performer,
 			num_albums_as_additional_performer: a.num_albums_as_additional_performer,
 			num_albums_as_composer: a.num_albums_as_composer,

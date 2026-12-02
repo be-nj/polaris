@@ -177,6 +177,25 @@ pub fn genre_albums<VERSION: ProtocolVersion>(genre: &str) -> Request<()> {
 		.unwrap()
 }
 
+pub fn artists<VERSION: ProtocolVersion>() -> Request<()> {
+	Request::builder()
+		.header("Accept-Version", VERSION::header_value())
+		.method(Method::GET)
+		.uri("/api/artists")
+		.body(())
+		.unwrap()
+}
+
+pub fn artist<VERSION: ProtocolVersion>(name: &str) -> Request<()> {
+	let endpoint = format!("/api/artist/{}", url_encode(name));
+	Request::builder()
+		.header("Accept-Version", VERSION::header_value())
+		.method(Method::GET)
+		.uri(endpoint)
+		.body(())
+		.unwrap()
+}
+
 pub fn genre_artists<VERSION: ProtocolVersion>(genre: &str) -> Request<()> {
 	let endpoint = format!("/api/genre/{}/artists", url_encode(genre));
 	Request::builder()
@@ -243,6 +262,27 @@ pub fn audio(path: &Path) -> Request<()> {
 		.unwrap()
 }
 
+pub fn audio_transcoded(path: &Path, format: &str, bitrate: u32) -> Request<()> {
+	let path = path.to_string_lossy();
+	let endpoint = format!(
+		"/api/audio/{}?format={format}&bitrate={bitrate}",
+		url_encode(path.as_ref())
+	);
+	Request::builder()
+		.method(Method::GET)
+		.uri(&endpoint)
+		.body(())
+		.unwrap()
+}
+
+pub fn transcoding() -> Request<()> {
+	Request::builder()
+		.method(Method::GET)
+		.uri("/api/transcoding")
+		.body(())
+		.unwrap()
+}
+
 pub fn peaks(path: &Path) -> Request<()> {
 	let path = path.to_string_lossy();
 	let endpoint = format!("/api/peaks/{}", url_encode(path.as_ref()));
@@ -280,6 +320,18 @@ pub fn thumbnail(path: &Path, size: Option<ThumbnailSize>, pad: Option<bool>) ->
 
 	let endpoint = format!("/api/thumbnail/{}{}", url_encode(path.as_ref()), params);
 
+	Request::builder()
+		.method(Method::GET)
+		.uri(&endpoint)
+		.body(())
+		.unwrap()
+}
+
+pub fn artist_thumbnail(name: &str) -> Request<()> {
+	let endpoint = format!(
+		"/api/artist/{}/thumbnail?size=small&pad=false",
+		url_encode(name)
+	);
 	Request::builder()
 		.method(Method::GET)
 		.uri(&endpoint)
@@ -364,4 +416,91 @@ pub fn import_playlists(files: HashMap<String, Vec<u8>>) -> Request<Vec<u8>> {
 
 fn url_encode(input: &str) -> String {
 	percent_encode(input.as_bytes(), NON_ALPHANUMERIC).to_string()
+}
+
+fn encode_query(params: &[(&str, &str)]) -> String {
+	form_urlencoded::Serializer::new(String::new())
+		.extend_pairs(params)
+		.finish()
+}
+
+pub fn subsonic(endpoint: &str, params: &[(&str, &str)]) -> Request<()> {
+	Request::builder()
+		.method(Method::GET)
+		.uri(format!("/rest/{endpoint}?{}", encode_query(params)))
+		.body(())
+		.unwrap()
+}
+
+pub fn subsonic_form_post(endpoint: &str, params: &[(&str, &str)]) -> Request<Vec<u8>> {
+	Request::builder()
+		.method(Method::POST)
+		.uri(format!("/rest/{endpoint}"))
+		.header(
+			http::header::CONTENT_TYPE,
+			"application/x-www-form-urlencoded",
+		)
+		.body(encode_query(params).into_bytes())
+		.unwrap()
+}
+
+pub fn oidc_providers() -> Request<()> {
+	Request::builder()
+		.method(Method::GET)
+		.uri("/api/oidc/providers")
+		.body(())
+		.unwrap()
+}
+
+pub fn oidc_start(provider: &str) -> Request<()> {
+	Request::builder()
+		.method(Method::GET)
+		.uri(format!("/api/oidc/{provider}/start"))
+		.body(())
+		.unwrap()
+}
+
+pub fn oidc_start_returning_to(provider: &str, return_to: &str) -> Request<()> {
+	Request::builder()
+		.method(Method::GET)
+		.uri(format!(
+			"/api/oidc/{provider}/start?{}",
+			encode_query(&[("return_to", return_to)])
+		))
+		.body(())
+		.unwrap()
+}
+
+pub fn oidc_start_for_app(provider: &str, code_challenge: &str) -> Request<()> {
+	Request::builder()
+		.method(Method::GET)
+		.uri(format!(
+			"/api/oidc/{provider}/start?{}",
+			encode_query(&[("code_challenge", code_challenge)])
+		))
+		.body(())
+		.unwrap()
+}
+
+pub fn oidc_token(code: &str, code_verifier: &str) -> Request<dto::OidcCodeExchange> {
+	let exchange = dto::OidcCodeExchange {
+		code: code.into(),
+		code_verifier: code_verifier.into(),
+	};
+	Request::builder()
+		.method(Method::POST)
+		.uri("/api/oidc/token")
+		.body(exchange)
+		.unwrap()
+}
+
+pub fn oidc_callback(provider: &str, params: &[(&str, &str)]) -> Request<()> {
+	Request::builder()
+		.method(Method::GET)
+		.uri(format!(
+			"/api/oidc/{provider}/callback?{}",
+			encode_query(params)
+		))
+		.body(())
+		.unwrap()
 }

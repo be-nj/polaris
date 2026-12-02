@@ -73,8 +73,12 @@ where
 	async fn from_request_parts(parts: &mut Parts, app: &S) -> Result<Self, Self::Rejection> {
 		let config_manager = config::Manager::from_ref(app);
 
+		// Anyone may act as an administrator until the first user is created, which is how
+		// a new server is set up. Not when single sign-on is configured: there may be no user
+		// for a long time, until the first sign-on (administrators then come from the
+		// `admin_roles` of a provider, or from the configuration file).
 		let user_count = config_manager.get_users().await.len();
-		if user_count == 0 {
+		if user_count == 0 && config_manager.get_oidc_providers().await.is_empty() {
 			return Ok(AdminRights { auth: None });
 		}
 

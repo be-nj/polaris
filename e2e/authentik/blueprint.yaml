@@ -1,0 +1,144 @@
+# authentik objects used by the end-to-end tests: users, groups, and the OAuth2 provider
+# and application Polaris signs users in with.
+version: 1
+metadata:
+  name: Polaris end-to-end tests
+entries:
+  # Objects created by authentik itself, which the entries below refer to
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers:
+        name: Default - Provider authorization flow (implicit consent)
+      required: true
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers:
+        name: Default - Provider invalidation flow
+      required: true
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers:
+        name: System - OAuth2 Provider - Scopes
+      required: true
+
+  - model: authentik_core.group
+    id: group-users
+    identifiers:
+      name: polaris-users
+  - model: authentik_core.group
+    id: group-admins
+    identifiers:
+      name: polaris-admins
+
+  - model: authentik_core.user
+    identifiers:
+      username: alice
+    attrs:
+      name: Alice Administrator
+      email: alice@example.com
+      password: alice-password
+      groups:
+        - !KeyOf group-users
+        - !KeyOf group-admins
+  - model: authentik_core.user
+    identifiers:
+      username: bob
+    attrs:
+      name: Bob Listener
+      email: bob@example.com
+      password: bob-password
+      groups:
+        - !KeyOf group-users
+  - model: authentik_core.user
+    identifiers:
+      username: mallory
+    attrs:
+      name: Mallory Outsider
+      email: mallory@example.com
+      password: mallory-password
+
+  # Key pair signing the tokens of the provider. Without one, authentik signs tokens with the
+  # client secret (HS256), which Polaris rejects. Only used by these tests.
+  - model: authentik_crypto.certificatekeypair
+    id: signing-key
+    identifiers:
+      name: Polaris end-to-end tests
+    attrs:
+      certificate_data: |
+        -----BEGIN CERTIFICATE-----
+        MIIDKTCCAhGgAwIBAgIUcUX5MPDDsW6zkCImDnralup4PnowDQYJKoZIhvcNAQEL
+        BQAwIzEhMB8GA1UEAwwYUG9sYXJpcyBlbmQtdG8tZW5kIHRlc3RzMCAXDTI2MTIw
+        MjA2Mjc0MVoYDzIxMjYxMTA4MDYyNzQxWjAjMSEwHwYDVQQDDBhQb2xhcmlzIGVu
+        ZC10by1lbmQgdGVzdHMwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQC7
+        LJ2VxcfKjK6oi2gBocbWcYuMzvQK/Q6MQFDaZ0cMSb/SOgF6/n3vejCwAhw1LGyh
+        SVQJ0dkbXQH1O9SoIWBPyliGnw3ylBTUPL+mP9Qlgpn6RZhICKEgscLHaOQohyjN
+        CPp4VfDYv6a777odtQo/ll+ZWSNPP8WWathqPzgTyEDo7b6V5pOJdSA4jfVPj2O1
+        HpD9t5VdxqWZWJGcdWNjpKSdIi8Sr0w17a56XzUJKirO2Z9uZ6zPgXxUYgGTKFNO
+        kFXPUwUfvRHRtrGImqYOOux9+SC8YhGauRWT+hFb1IP/qiT10G1bnRlyxwDf3H5g
+        xcZDLrzcgi2rLk1I8pf5AgMBAAGjUzBRMB0GA1UdDgQWBBRLSen7FSLbQDg3s45t
+        tvLDJfLbhTAfBgNVHSMEGDAWgBRLSen7FSLbQDg3s45ttvLDJfLbhTAPBgNVHRMB
+        Af8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBAQCosUELX0hxatoADpL/lSm7RAWo
+        RTA+J9EhqSd8iJ+CHwmUX5lTc2BRVXifH2YSOGlTr/Wnj5AZMHbkshOvJw03WCRF
+        13pszMJh4cnY/QcV+W4xAQxHnhnIhM5LmceGhc16NiwV3Og92GBjfd+0B1OaNYn5
+        XZyr9b2PdQj0AyRghXXbXgWTEWhsw0PxKI0Y48vRhH4ceqyfVa0vqA5H87FWmCGU
+        HfoF5ChHPKNuwZHtEyw4xaGgvS0sXnLoT75m+ioKOvc/n0APGmto08vwzTUq5JrP
+        Ld3hq8MB4antG6ekPiBKZ8fslGwAhsdVOPBpHlzHMQM6GoyRBpmi2s0uk1jR
+        -----END CERTIFICATE-----
+      key_data: |
+        -----BEGIN PRIVATE KEY-----
+        MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7LJ2VxcfKjK6o
+        i2gBocbWcYuMzvQK/Q6MQFDaZ0cMSb/SOgF6/n3vejCwAhw1LGyhSVQJ0dkbXQH1
+        O9SoIWBPyliGnw3ylBTUPL+mP9Qlgpn6RZhICKEgscLHaOQohyjNCPp4VfDYv6a7
+        77odtQo/ll+ZWSNPP8WWathqPzgTyEDo7b6V5pOJdSA4jfVPj2O1HpD9t5VdxqWZ
+        WJGcdWNjpKSdIi8Sr0w17a56XzUJKirO2Z9uZ6zPgXxUYgGTKFNOkFXPUwUfvRHR
+        trGImqYOOux9+SC8YhGauRWT+hFb1IP/qiT10G1bnRlyxwDf3H5gxcZDLrzcgi2r
+        Lk1I8pf5AgMBAAECggEAB5yqovjqZWMfxkR3HBvha36uI3GWLK06bns+Hoe1NLt6
+        FNldjowzgG36dWn8jjAKkeuawpR5bRq09e1zOkwzL8OFoqHszgj2KOR4kdEGNmlP
+        jEVQylspfFwmVPg/0SMgBmifUQ4Dr7jplbqL2eHvMwNRS3n7zOEFztZ1Cysbg3hf
+        QZpVPh3njBhW9FJlLf+LRrf9Q3HDVx/blM4ImBC7NJj+KbfmPNa4f/6JZbXAOWsE
+        Fg2DVrKZfXLJmItN9a8yqpRgv1PcVzmWPus0RWHdG33Ssn1w/Ibbmpnj08kElNv+
+        8gXZeew473uIhVbvGC+cqxc8EiqcR6dPSwUeJ4VgtQKBgQDxZ5JfQ45X1NhJldOp
+        rWpTgDm4SdcVfUKkDeSV5gGDQkaEELmSJ41+uMp2G5NSm9/hXfDmn8HS3Y/ZgPXb
+        887huf6u4mrmTdkADUy2CnuZpiPiHiF1rBzxsIgxutViobTUNqhyVdMza9QA91ZJ
+        56szm+qugHRxzZsUydngYPLEtQKBgQDGfayld74OObPEDuts5rpM3JLSFNyndfnd
+        affe++PqwqqVLqIB9x5P9BffYRyGj9hxJsvSKyB9kDu8MxMnwrqjPHAZTW14mGlL
+        hHLlm9YM+QmltPRRVLipWAB8uHoPiMUnPzFvaT65BDkv1bVlxVZ0K+dlVNPxqEmg
+        bK8zbi30tQKBgQDsSrnuf3zUIiX3mS1Ot80MoMVeywA6K5rQZDzsMPAoH/ZQDOLn
+        2clZUd3zT7ibsrGoskA8LgIVugO1HdMKEhLdxiYx3rROa8LNlzcQNSCY3BPhoCaW
+        PPsz49zb+Ion+iq7Uij9iV6qxZAFxhRzUM22PZawalIQlvWGmrGmPJ9ExQKBgHyH
+        A/WbtiT+loV+Rr0/08m86G/cnsKBBY2fmd7PcSIrlxGY/BL3kpDetstyBY92V3hF
+        usHURMIB5zgfYvki9izLEhkNtoxeMlEqe1sJ9bSV2TOY317XJDM5/rRAmHN+fxIs
+        Vztqb+trduVH0lJTB/ZCRR4RphaKWgbHqPM/QJ2xAoGAZnZVmhqu3vv+dt+TE334
+        dq3rQOeX0op/J/K6cb+11DPL3aolsw7UGjzHwrUTlh9av62vw7wLrr8RJiOath/4
+        akoHvVHjaoxXQ3ngywDrLlN9/DGVlHwB833ofanUXqnfvnQICojFydf4n4i9BK4w
+        gY8m9Grcx4VM6qcXymt2QXM=
+        -----END PRIVATE KEY-----
+
+  - model: authentik_providers_oauth2.oauth2provider
+    id: provider
+    identifiers:
+      name: Polaris
+    attrs:
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      client_type: confidential
+      grant_types:
+        - authorization_code
+        - refresh_token
+      client_id: polaris
+      client_secret: authentik-client-secret
+      signing_key: !KeyOf signing-key
+      redirect_uris:
+        - matching_mode: strict
+          url: http://polaris.test:5050/api/oidc/authentik/callback
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [scope_name, openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [scope_name, profile]]
+        - !Find [authentik_providers_oauth2.scopemapping, [scope_name, email]]
+
+  - model: authentik_core.application
+    identifiers:
+      slug: polaris
+    attrs:
+      name: Polaris
+      provider: !KeyOf provider

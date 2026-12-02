@@ -9,6 +9,7 @@ pub struct User {
 	pub admin: Option<bool>,
 	pub initial_password: Option<String>,
 	pub hashed_password: String,
+	pub oidc_identities: Vec<storage::OidcIdentity>,
 }
 
 impl User {
@@ -32,6 +33,7 @@ impl TryFrom<storage::User> for User {
 			admin: user.admin,
 			initial_password: user.initial_password,
 			hashed_password,
+			oidc_identities: user.oidc_identities,
 		})
 	}
 }
@@ -43,6 +45,7 @@ impl From<User> for storage::User {
 			admin: user.admin,
 			initial_password: user.initial_password,
 			hashed_password: Some(user.hashed_password),
+			oidc_identities: user.oidc_identities,
 		}
 	}
 }
@@ -80,6 +83,7 @@ impl Config {
 			admin: Some(admin),
 			initial_password: None,
 			hashed_password: password_hash,
+			oidc_identities: Vec::new(),
 		});
 
 		Ok(())
@@ -122,15 +126,49 @@ impl Config {
 	) -> Result<auth::Token, Error> {
 		let user = self.get_user(username).ok_or(Error::IncorrectUsername)?;
 		if auth::verify_password(&user.hashed_password, password) {
-			let authorization = auth::Authorization {
-				username: username.to_owned(),
-				scope: auth::Scope::PolarisAuth,
-				generation: auth::checksum(&user.hashed_password),
-			};
-			auth::generate_auth_token(&authorization, auth_secret)
+			self.issue_token(username, auth_secret)
 		} else {
 			Err(Error::IncorrectPassword)
 		}
+	}
+
+	/// Creates an authentication token for a user, without verifying their identity.
+	pub fn issue_token(
+		&self,
+		username: &str,
+		auth_secret: &auth::Secret,
+	) -> Result<auth::Token, Error> {
+		self.issue_token_with_lifetime(username, None, auth_secret)
+	}
+
+	/// Issues a token which stops being valid after `lifetime`, or never when `None`.
+	pub fn issue_token_with_lifetime(
+		&self,
+		username: &str,
+		lifetime: Option<std::time::Duration>,
+		auth_secret: &auth::Secret,
+	) -> Result<auth::Token, Error> {
+		let user = self.get_user(username).ok_or(Error::IncorrectUsername)?;
+		let authorization = auth::Authorization {
+			username: username.to_owned(),
+			scope: auth::Scope::PolarisAuth,
+			generation: auth::checksum(&user.hashed_password),
+			expires: lifetime.map(|l| auth::now() + l.as_secs()),
+		};
+		auth::generate_auth_token(&authorization, auth_secret)
+	}
+
+	/// Remembers that `username` signs in with the specified single sign-on identity.
+	pub fn link_identity(
+		&mut self,
+		username: &str,
+		identity: &storage::OidcIdentity,
+	) -> Result<(), Error> {
+		let user = self.get_user_mut(username).ok_or(Error::UserNotFound)?;
+		if !user.oidc_identities.contains(identity) {
+			user.oidc_identities.push(identity.clone());
+		}
+		Ok(())
 	}
 
 	pub fn set_is_admin(&mut self, username: &str, is_admin: bool) -> Result<(), Error> {
