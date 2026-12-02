@@ -93,7 +93,7 @@ pub enum APIError {
 	OidcInvalidCodeChallenge,
 	#[error("Your account is not allowed to use this server")]
 	OidcAccessDenied,
-	#[error("A user with your name already exists on this server, but is not linked to your single sign-on account. Ask an administrator to link them.")]
+	#[error("A user with your name already exists on this server, but is not linked to your single sign-on account yet. The administrator of this server can allow linking them by adding `link_existing_users = true` to this provider in the configuration file (see the server log for details).")]
 	OidcAccountNotLinked,
 	#[error("Single sign-on is not set up correctly on this server: `public_url` must be set in its configuration")]
 	OidcPublicUrlMissing,

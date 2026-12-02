@@ -111,7 +111,7 @@ pub enum Error {
 	OidcInvalidCodeChallenge,
 	#[error("User `{0}` is not allowed to sign in")]
 	OidcAccessDenied(String),
-	#[error("User `{0}` already exists and was not created through this single sign-on provider. Ask an administrator to link the accounts.")]
+	#[error("User `{0}` already exists and was not created through this single sign-on provider. Set `link_existing_users = true` for the provider to link them, or add the identity to the `oidc_identities` of the user in the configuration file.")]
 	OidcAccountNotLinked(String),
 	#[error("Single sign-on requires `public_url` to be set in the configuration file")]
 	OidcPublicUrlMissing,
