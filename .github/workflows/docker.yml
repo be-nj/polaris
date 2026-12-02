@@ -4,9 +4,6 @@ on:
   push:
     branches:
       - master
-      # Publishes images (including `latest`) while the work on this branch has not been
-      # merged yet. Remove this line, and the references to it below, once it has.
-      - claude/init-pahuj2
     tags:
       - "*"
   workflow_dispatch:
@@ -35,8 +32,7 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=latest,enable=${{ github.ref_name == 'master' || github.ref_name == 'claude/init-pahuj2' }}
-            type=raw,value=preview,enable=${{ github.ref_name == 'claude/init-pahuj2' }}
+            type=raw,value=latest,enable=${{ github.ref_name == 'master' }}
             type=ref,event=tag
             type=sha
       - name: Build and Push
