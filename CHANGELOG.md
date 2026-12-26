@@ -27,6 +27,11 @@
   - When single sign-on is configured, a server without users is no longer open to everyone for its initial setup.
   - `email` can only be used as `username_claim` with providers which mark addresses as verified (`email_verified`).
 
+### Web client (Docker image)
+
+- The web client in the Docker image is now usable on phones. Below 960px, it used to show nothing but a media player. It now shows one page at a time, with a navigation bar, a menu and a small player at the bottom. Tapping a song plays it and continues with the rest of the album, list or folder, and a button on each song opens its menu.
+- Menus no longer extend past the edges of the window.
+
 ### General
 
 - This repository now contains a `Dockerfile` and a `docker-compose.yml` to run Polaris (server, web client and FFmpeg) with Docker. See the [documentation](docs/DOCKER.md).
