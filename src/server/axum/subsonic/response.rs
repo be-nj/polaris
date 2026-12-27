@@ -84,7 +84,8 @@ impl From<app::Error> for Error {
 			| SongNotFound
 			| PlaylistNotFound
 			| UserNotFound
-			| CouldNotMapToRealPath(_)
+			| InvalidVirtualPath(_)
+			| VirtualPathNotMounted(_)
 			| EmbeddedArtworkNotFound(_) => Self::not_found(),
 			e => Self::generic(&e.to_string()),
 		}
