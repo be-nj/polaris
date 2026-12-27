@@ -45,7 +45,7 @@ Then open [http://localhost:5050](http://localhost:5050). See [Running Polaris w
 
 ## Testing
 
-Every feature of this fork is covered by automated tests that run on each push, on Linux and Windows:
+Every feature of this fork is covered by automated tests that run on each push, on Linux:
 
 - The test suite grew from the 167 tests inherited from upstream to more than 280. It exercises the new features through the HTTP API, including error cases.
 - Single sign-on is tested against an identity provider built into the tests, with attempts to replay sign-ins, tamper with identity tokens or forge their signatures, reuse authorization codes, hijack a sign-in from another browser, have sign-in codes sent to another server, and take over an existing account by choosing its name at the provider.

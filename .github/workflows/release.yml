@@ -38,30 +38,6 @@ jobs:
           git tag -f -a ${{ github.event.inputs.versionNumber }} -m "Version number"
           git push -f --tags
 
-  windows:
-    name: Windows
-    runs-on: windows-latest
-    needs: branch_and_tag
-
-    steps:
-      - name: Checkout Polaris
-        uses: actions/checkout@v4
-        with:
-          ref: release
-      - name: Install Rust Toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
-      - name: Make release
-        uses: ./.github/actions/make-windows-release
-        with:
-          version-number: ${{ github.event.inputs.versionNumber }}
-          output-file: Polaris_${{ github.event.inputs.versionNumber }}.msi
-      - name: Upload installer
-        uses: actions/upload-artifact@v4
-        with:
-          if-no-files-found: error
-          name: windows-artifact
-          path: Polaris_${{ github.event.inputs.versionNumber }}.msi
-
   linux:
     name: Linux
     runs-on: ubuntu-latest
@@ -87,7 +63,7 @@ jobs:
   create_release:
     name: Create Github Release
     runs-on: ubuntu-latest
-    needs: [windows, linux]
+    needs: linux
 
     steps:
       - name: Download artifacts
@@ -105,4 +81,3 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             Polaris_${{ github.event.inputs.versionNumber }}.tar.gz
-            Polaris_${{ github.event.inputs.versionNumber }}.msi
