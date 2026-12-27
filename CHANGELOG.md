@@ -26,6 +26,7 @@
   - Sign-ins in progress are no longer stored by the server, which anyone could fill up to prevent others from signing in.
   - When single sign-on is configured, a server without users is no longer open to everyone for its initial setup.
   - `email` can only be used as `username_claim` with providers which mark addresses as verified (`email_verified`).
+- Fixed a security issue where authenticated users could read files from the server filesystem other than the music collection.
 
 ### General
 
