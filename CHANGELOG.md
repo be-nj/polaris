@@ -31,6 +31,8 @@
 ### Web client (Docker image)
 
 - The web client in the Docker image is now usable on phones. Below 960px, it used to show nothing but a media player. It now shows one page at a time, with a navigation bar, a menu and a small player at the bottom. Tapping a song plays it and continues with the rest of the album, list or folder, and a button on each song opens its menu.
+- On phones, songs in the queue can be reordered by dragging the handle at the end of their row, and the playback position and volume can be changed by dragging. Deleting a playlist or a user asks for confirmation.
+- On phones held sideways, the navigation bar moves to the left edge and page headers get smaller, which leaves room for the content of pages.
 - Menus no longer extend past the edges of the window.
 
 ### General
