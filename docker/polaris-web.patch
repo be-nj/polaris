@@ -25,10 +25,83 @@ index f3d647e..704eda0 100644
  export function makeThumbnailURL(path: string, size: "tiny" | "small" | "large" | "native") {
  	size = size || "small";
  	return `api/thumbnail/${encodeURIComponent(path)}?size=${size}&pad=false&auth_token=${getAuthToken()}`;
+diff --git a/src/components/App.vue b/src/components/App.vue
+index 4000740..a999396 100644
+--- a/src/components/App.vue
++++ b/src/components/App.vue
+@@ -1,22 +1,52 @@
+ <template>
+ 	<div class="h-full flex flex-col bg-ls-50 dark:bg-ds-800 select-none" @contextmenu.prevent>
+-		<div class="flex flex-1 min-h-0 hidden lg:inline-flex">
+-			<Sidebar class="shrink-0 my-8" />
+-			<div class="grow grid grid-cols-2">
+-				<router-view class="px-8 xl:px-16 py-8 min-h-0" />
+-				<Playlist class="min-h-0 border-l border-ls-200 dark:border-ds-700" />
++		<div v-show="!isPlayerExpanded" class="flex flex-1 min-h-0">
++			<Sidebar v-if="!isMobile" class="shrink-0 my-8" />
++			<div class="grow min-w-0 grid grid-cols-1 lg:grid-cols-2">
++				<router-view class="px-4 pt-4 lg:px-8 xl:px-16 lg:py-8 min-h-0" />
++				<Playlist v-if="!isMobile" class="min-h-0 border-l border-ls-200 dark:border-ds-700" />
+ 			</div>
+ 		</div>
+-		<Player class="grow lg:grow-0 border-t border-ls-200 dark:border-ds-700" />
+-		<SidePanelSetup class="hidden lg:inline-flex z-[100]" />
+-		<FloatingWidgetSetup class="hidden lg:inline-flex z-[101]" />
++		<Player :mobile="isMobile" :expanded="isPlayerExpanded" @expand="router.push(nowPlayingURL)"
++			@collapse="collapsePlayer" class="border-t border-ls-200 dark:border-ds-700"
++			:class="isPlayerExpanded ? 'grow' : 'shrink-0'" />
++		<MobileNavigation v-if="isMobile" />
++		<SidePanelSetup class="z-[100]" />
++		<FloatingWidgetSetup class="z-[101]" />
+ 	</div>
+ </template>
+ 
+ <script setup lang="ts">
++import { computed, watch } from 'vue';
++import { useRoute, useRouter } from 'vue-router';
++
+ import FloatingWidgetSetup from '@/components/basic/FloatingWidgetSetup.vue';
+ import SidePanelSetup from '@/components/basic/SidePanelSetup.vue';
++import MobileNavigation from '@/components/MobileNavigation.vue';
+ import Sidebar from '@/components/Sidebar.vue';
+ import Player from '@/components/playback/Player.vue';
+ import Playlist from '@/components/playback/Playlist.vue';
++import { nowPlayingURL, queueURL, useIsMobile } from '@/mobile';
++
++const isMobile = useIsMobile();
++const route = useRoute();
++const router = useRouter();
++
++const isPlayerExpanded = computed(() => isMobile.value && route.path == nowPlayingURL);
++
++function collapsePlayer() {
++	if (history.state?.back) {
++		router.back();
++	} else {
++		router.replace("/albums");
++	}
++}
++
++// These pages only exist on small screens. Leave them when the window grows,
++// for example after turning a phone or a tablet sideways.
++watch([isMobile, () => route.path], () => {
++	if (!isMobile.value && [nowPlayingURL, queueURL].includes(route.path)) {
++		router.replace("/albums");
++	}
++}, { immediate: true });
+ </script>
 diff --git a/src/components/Auth.vue b/src/components/Auth.vue
-index fcf1af2..107b564 100644
+index fcf1af2..6d31083 100644
 --- a/src/components/Auth.vue
 +++ b/src/components/Auth.vue
+@@ -1,6 +1,6 @@
+ <template>
+ 	<div class="flex flex-col items-center justify-center bg-ls-50 dark:bg-ds-800">
+-		<div class="w-[480px] bg-ls-0 dark:bg-ds-900 p-12 rounded-lg shadow">
++		<div class="w-full max-w-[480px] bg-ls-0 dark:bg-ds-900 p-6 lg:p-12 rounded-lg shadow">
+ 			<img class="mx-auto h-16 mb-12" src="/assets/logo.svg" alt="Polaris" />
+ 			<form name="authForm" @submit.prevent="doLogin" class="space-y-6">
+ 				<InputText v-model="username" id="username" autocomplete="username" label="Username"
 @@ -13,15 +13,23 @@
  				<Button label="Sign In" type="submit" size="xl" data-pw="submit-login" class="w-full"
  					:disabled="!username || !password" />
@@ -86,18 +159,716 @@ index fcf1af2..107b564 100644
  async function doLogin(event: Event) {
  	badCredentials.value = false;
  	try {
+diff --git a/src/components/MobileNavigation.vue b/src/components/MobileNavigation.vue
+new file mode 100644
+index 0000000..a596b82
+--- /dev/null
++++ b/src/components/MobileNavigation.vue
+@@ -0,0 +1,121 @@
++<template>
++	<div class="relative shrink-0">
++		<ScreenFade>
++			<ScreenDarkening v-if="menuOpen" class="z-[90]" @click="menuOpen = false" />
++		</ScreenFade>
++
++		<Transition name="sheet">
++			<div v-if="menuOpen" id="mobile-menu" data-pw="mobile-menu" class="absolute z-[91] bottom-full inset-x-0 p-2 rounded-t-lg
++				bg-ls-0 dark:bg-ds-900 border-t border-ls-200 dark:border-ds-700">
++				<button v-for="item in menuItems" type="button" :key="item.label" @click="navigate(item)"
++					:data-pw="`mobile-${item.testID}`" :aria-current="isCurrent(item) ? 'page' : undefined"
++					class="w-full h-12 px-4 flex items-center gap-4 rounded-md text-base font-medium active:bg-ls-100 dark:active:bg-ds-800"
++					:class="isCurrent(item) ? 'text-accent-600 dark:text-accent-400' : 'text-ls-700 dark:text-ds-300'">
++					<span class="material-icons-round" aria-hidden="true">{{ item.icon }}</span>
++					{{ item.label }}
++				</button>
++				<button type="button" @click="signOut" data-pw="mobile-logout" class="w-full h-12 px-4 flex items-center gap-4 rounded-md text-base font-medium
++					text-ls-700 dark:text-ds-300 active:bg-ls-100 dark:active:bg-ds-800">
++					<span class="material-icons-round" aria-hidden="true">logout</span>
++					Sign Out
++				</button>
++			</div>
++		</Transition>
++
++		<nav aria-label="Main" data-pw="mobile-navigation"
++			class="relative z-[91] h-16 grid grid-cols-5 bg-ls-0 dark:bg-ds-900 border-t border-ls-200 dark:border-ds-700">
++			<button v-for="item in tabs" type="button" :key="item.label" @click="navigate(item)"
++				:data-pw="`mobile-${item.testID}`" :aria-current="isCurrent(item) ? 'page' : undefined" :class="tabClass(isCurrent(item))">
++				<span class="material-icons-round" aria-hidden="true">{{ item.icon }}</span>
++				{{ item.label }}
++			</button>
++			<button type="button" @click="menuOpen = !menuOpen" data-pw="mobile-more" :aria-expanded="menuOpen"
++				aria-controls="mobile-menu" :class="tabClass(menuOpen || menuItems.some(isCurrent))">
++				<span class="material-icons-round" aria-hidden="true">{{ menuOpen ? "close" : "menu" }}</span>
++				Menu
++			</button>
++		</nav>
++	</div>
++</template>
++
++<script setup lang="ts">
++import { ref, watch } from "vue";
++import { useRoute, useRouter } from "vue-router";
++
++import ScreenDarkening from "@/components/basic/ScreenDarkening.vue";
++import ScreenFade from "@/components/basic/ScreenFade.vue";
++import { queueURL } from "@/mobile";
++import { useUserStore } from "@/stores/user";
++
++interface Item {
++	label: string,
++	icon: string,
++	url: string,
++	pattern: RegExp,
++	testID: string,
++}
++
++const route = useRoute();
++const router = useRouter();
++const user = useUserStore();
++
++const menuOpen = ref(false);
++
++const tabs: Item[] = [
++	{ label: "Albums", icon: "library_music", url: "/albums", pattern: /^\/albums/, testID: "albums" },
++	{ label: "Artists", icon: "person", url: "/artists", pattern: /^\/artists/, testID: "artists" },
++	{ label: "Search", icon: "search", url: "/search", pattern: /^\/search/, testID: "search" },
++	{ label: "Queue", icon: "queue_music", url: queueURL, pattern: /^\/queue/, testID: "queue" },
++];
++
++const menuItems: Item[] = [
++	{ label: "Playlists", icon: "playlist_play", url: "/playlists", pattern: /^\/playlists/, testID: "playlists" },
++	{ label: "Genres", icon: "label", url: "/genres", pattern: /^\/genres/, testID: "genres" },
++	{ label: "Files", icon: "folder", url: "/files", pattern: /^\/files/, testID: "files" },
++	{ label: "Settings", icon: "settings", url: "/settings/preferences", pattern: /^\/settings/, testID: "settings" },
++];
++
++function isCurrent(item: Item) {
++	return item.pattern.test(route.path);
++}
++
++function tabClass(active: boolean) {
++	return [
++		"flex flex-col items-center justify-center gap-0.5 text-xs font-medium",
++		active ? "text-accent-600 dark:text-accent-400" : "text-ls-500 dark:text-ds-400",
++	];
++}
++
++function navigate(item: Item) {
++	menuOpen.value = false;
++	router.push(item.url).catch(err => { });
++}
++
++function signOut() {
++	menuOpen.value = false;
++	user.logout();
++}
++
++watch(() => route.fullPath, () => { menuOpen.value = false; });
++</script>
++
++<style lang="css" scoped>
++.sheet-enter-active,
++.sheet-leave-active {
++	transition: transform 0.2s ease, opacity 0.2s ease;
++}
++
++.sheet-enter-from,
++.sheet-leave-to {
++	transform: translateY(16px);
++	opacity: 0;
++}
++
++@media (prefers-reduced-motion: reduce) {
++
++	.sheet-enter-active,
++	.sheet-leave-active {
++		transition: none;
++	}
++}
++</style>
+diff --git a/src/components/SongList.vue b/src/components/SongList.vue
+index 038bcb4..755db69 100644
+--- a/src/components/SongList.vue
++++ b/src/components/SongList.vue
+@@ -6,7 +6,8 @@
+                 :make-payload="() => new DndPayloadPaths(selection.map(s => s.key))" :style="`height: ${itemHeight}px`">
+                 <SongListRow :path="item.data.key" :index="item.index + +!!invertStripes" :compact="compact"
+                     :selected="selectedKeys.has(item.data.key)" :focused="focusedKey == item.data.key"
+-                    @click="(e: MouseEvent) => clickItem(e, item.data)" @dblclick="onSongDoubleClicked(item.data.key)"
++                    @click="(e: MouseEvent) => onSongClicked(e, item.index)"
++                    @dblclick="isMobile || onSongDoubleClicked(item.data.key)"
+                     @contextmenu="(e: MouseEvent) => onSongRightClicked(e, item.data.key)" />
+                 <template #drag-preview="{ payload }">
+                     <div class="flex items-center gap-2">
+@@ -31,10 +32,12 @@ import ContextMenu, { ContextMenuItem } from '@/components/basic/ContextMenu.vue
+ import Draggable from '@/components/basic/Draggable.vue';
+ import SongListRow from '@/components/SongListRow.vue';
+ import { saveScrollState, useHistory } from '@/history';
++import { useIsMobile } from '@/mobile';
+ import { usePlaybackStore } from '@/stores/playback';
+ import { useSongsStore } from '@/stores/songs';
+ import { makeAlbumURLFromSongPaths, makeSongURL } from '@/router';
+ 
++const isMobile = useIsMobile();
+ const playback = usePlaybackStore();
+ const router = useRouter();
+ const songs = useSongsStore();
+@@ -49,7 +52,7 @@ const paths = defineModel<string[]>({ required: true });
+ const items = computed(() => paths.value.map(p => ({ key: p })));
+ 
+ 
+-const itemHeight = computed(() => props.compact ? 32 : 48);
++const itemHeight = computed(() => isMobile.value ? (props.compact ? 44 : 60) : (props.compact ? 32 : 48));
+ 
+ const overscan = 1;
+ const { list: virtualItems, containerProps, wrapperProps, scrollTo } = useVirtualList(items, { itemHeight: () => itemHeight.value, overscan });
+@@ -118,6 +121,13 @@ function onDragStart(event: DragEvent, path: string) {
+     }
+ }
+ 
++function onSongClicked(event: MouseEvent, index: number) {
++    clickItem(event, items.value[index]);
++    if (isMobile.value) {
++        playback.playFrom(paths.value, index);
++    }
++}
++
+ function onSongDoubleClicked(path: string) {
+     playback.clear();
+     playback.stop();
+diff --git a/src/components/SongListRow.vue b/src/components/SongListRow.vue
+index 81405eb..be04362 100644
+--- a/src/components/SongListRow.vue
++++ b/src/components/SongListRow.vue
+@@ -4,7 +4,15 @@
+         <div v-if="!compact" class="basis-10 h-10 mr-3 shrink-0 flex items-center">
+             <AlbumArt :url="artworkURL" />
+         </div>
+-        <div v-if="isTinyScreen" class="grow basis-0 text-ellipsis" :class="{ 'overflow-hidden': song }">
++        <div v-if="isMobile && !compact" class="grow min-w-0 flex flex-col">
++            <template v-if="song">
++                <span v-text="formatTitle(song)" class="truncate text-sm" />
++                <span v-text="formatArtists(song.artists?.length ? song.artists : song.album_artists || ['Unknown Artist'])"
++                    class="truncate" :class="selected ? '' : 'text-ls-500 dark:text-ds-500'" />
++            </template>
++            <div v-else class="bg-black/5 dark:bg-white/5 h-3 rounded-full" />
++        </div>
++        <div v-else-if="isTinyScreen" class="grow basis-0 text-ellipsis" :class="{ 'overflow-hidden': song }">
+             <span v-if="song" v-text="formatTrackShort(song)" />
+             <div v-else class="bg-black/5 dark:bg-white/5 h-3 rounded-full" />
+         </div>
+@@ -25,10 +33,11 @@
+             </span>
+             <div v-else class="bg-black/5 dark:bg-white/5 h-3 rounded-full" />
+         </div>
+-        <div class="basis-16 shrink-0 text-right">
++        <div class="basis-12 lg:basis-16 shrink-0 text-right">
+             <span v-if="song">{{ formatTrackDuration(song) }}</span>
+             <div v-else class="bg-black/5 dark:bg-white/5 h-3 rounded-full" />
+         </div>
++        <RowMenuButton class="-mr-2" />
+     </div>
+ </template>
+ 
+@@ -40,7 +49,9 @@ import { useMediaQuery } from "@vueuse/core";
+ import { Song } from "@/api/dto";
+ import { makeThumbnailURL } from "@/api/endpoints";
+ import AlbumArt from '@/components/AlbumArt.vue';
++import RowMenuButton from '@/components/basic/RowMenuButton.vue';
+ import { formatArtists, formatDuration, formatTitle, formatTrackNumber } from '@/format';
++import { useIsMobile } from '@/mobile';
+ import { useSongsStore } from '@/stores/songs';
+ 
+ const songs = useSongsStore();
+@@ -54,6 +65,7 @@ const props = defineProps<{
+     isCurrent?: boolean,
+ }>();
+ 
++const isMobile = useIsMobile();
+ const isTinyScreen = useMediaQuery("(width < 80rem)");
+ 
+ const song = computed(() => songs.cache.get(props.path));
+diff --git a/src/components/basic/ContextMenu.vue b/src/components/basic/ContextMenu.vue
+index fac2abb..bbbc5a5 100644
+--- a/src/components/basic/ContextMenu.vue
++++ b/src/components/basic/ContextMenu.vue
+@@ -7,11 +7,11 @@
+ 				border border-ls-200 dark:border-ds-700
+ 				shadow-lg shadow-accent-800/20 dark:shadow-accent-900/20">
+ 				<div v-for="item in items"
+-					class="group cursor-pointer flex justify-between gap-8 px-3 py-1.5 rounded-sm hover:bg-accent-100 dark:hover:bg-accent-900"
++					class="group cursor-pointer flex justify-between gap-8 px-3 py-3 lg:py-1.5 rounded-sm hover:bg-accent-100 dark:hover:bg-accent-900"
+ 					@click="execute(item)">
+ 					<div v-text="item.label"
+ 						class="font-medium text-ls-700 dark:text-ds-300 group-hover:text-accent-700 dark:group-hover:text-accent-200" />
+-					<div v-if="items.find(s => s.shortcut)" v-text="item.shortcut"
++					<div v-if="!isMobile && items.find(s => s.shortcut)" v-text="item.shortcut"
+ 						class="text-right min-w-20 text-ls-400 dark:text-ds-600 group-hover:text-accent-400 dark:group-hover:text-accent-400" />
+ 				</div>
+ 			</div>
+@@ -22,6 +22,7 @@
+ <script setup lang="ts">
+ import { Ref, ref, useTemplateRef } from "vue";
+ import FloatingWidget from "@/components/basic/FloatingWidget.vue";
++import { useIsMobile } from "@/mobile";
+ 
+ export type ContextMenuItem = {
+ 	label: string,
+@@ -33,6 +34,7 @@ defineProps<{
+ 	items: ContextMenuItem[],
+ }>();
+ 
++const isMobile = useIsMobile();
+ const open = ref(false);
+ 
+ const el = useTemplateRef("el");
+diff --git a/src/components/basic/Draggable.vue b/src/components/basic/Draggable.vue
+index 3508965..10c88a0 100644
+--- a/src/components/basic/Draggable.vue
++++ b/src/components/basic/Draggable.vue
+@@ -1,6 +1,6 @@
+ <template>
+     <div class="w-full h-full">
+-        <div class="w-full h-full" :draggable="!disabled" @dragstart="onDragStart" @drag="updateDrag"
++        <div class="w-full h-full" :draggable="!disabled && !isMobile" @dragstart="onDragStart" @drag="updateDrag"
+             @dragend="endDrag">
+             <div class="w-full h-full" :class="{ 'pointer-events-none': !allowPointerEventsInside }">
+                 <slot />
+@@ -16,6 +16,7 @@
+ import { Ref, ref } from 'vue';
+ 
+ import { DnDPayload, useDragAndDrop } from '@/dnd';
++import { useIsMobile } from '@/mobile';
+ 
+ const { allowPointerEventsInside = false, disabled = false, ...props } = defineProps<{
+     makePayload: () => T;
+@@ -28,6 +29,9 @@ const emits = defineEmits<{
+     (event: "draggableStart", mouseEvent: DragEvent): void
+ }>();
+ 
++// Holding a finger on something draggable would start a drag, instead of scrolling or opening a menu
++const isMobile = useIsMobile();
++
+ const { activeDnD, startDrag, updateDrag, endDrag, dragPreview } = useDragAndDrop();
+ 
+ const draggablePayload: Ref<T | null> = ref(null);
+diff --git a/src/components/basic/FloatingWidget.vue b/src/components/basic/FloatingWidget.vue
+index d014e71..c25d85d 100644
+--- a/src/components/basic/FloatingWidget.vue
++++ b/src/components/basic/FloatingWidget.vue
+@@ -1,14 +1,14 @@
+ <template>
+ 	<Teleport defer to="#floating-widget">
+-		<div class="absolute" :style="positionStyle">
++		<div ref="el" class="absolute w-max" :style="positionStyle">
+ 			<slot />
+ 		</div>
+ 	</Teleport>
+ </template>
+ 
+ <script setup lang="ts">
+-import { computed, } from "vue";
+-import { useEventBus } from "@vueuse/core";
++import { computed, useTemplateRef } from "vue";
++import { useElementSize, useEventBus, useWindowSize } from "@vueuse/core";
+ 
+ import { FloatingWidgetEvent } from "./FloatingWidgetSetup.vue";
+ 
+@@ -38,10 +38,19 @@ bus.on((event) => {
+ 	}
+ });
+ 
++const el = useTemplateRef("el");
++const { width, height } = useElementSize(el);
++const { width: windowWidth, height: windowHeight } = useWindowSize();
++
++function clamp(position: number, size: number, available: number) {
++	const margin = 8;
++	return Math.max(margin, Math.min(position, available - size - margin));
++}
++
+ const positionStyle = computed(() => {
+ 	return {
+-		left: `${props.position[0]}px`,
+-		top: `${props.position[1]}px`,
++		left: `${clamp(props.position[0], width.value, windowWidth.value)}px`,
++		top: `${clamp(props.position[1], height.value, windowHeight.value)}px`,
+ 	};
+ });
+ </script>
+diff --git a/src/components/basic/FloatingWidgetSetup.vue b/src/components/basic/FloatingWidgetSetup.vue
+index 19e359e..41e6df6 100644
+--- a/src/components/basic/FloatingWidgetSetup.vue
++++ b/src/components/basic/FloatingWidgetSetup.vue
+@@ -7,7 +7,8 @@
+ </template>
+ 
+ <script setup lang="ts">
+-import { ref, } from 'vue';
++import { ref, watch } from 'vue';
++import { useRoute } from 'vue-router';
+ import { useEventBus } from '@vueuse/core';
+ 
+ export type FloatingWidgetEvent = "OPEN_WIDGET" | "CLOSE_WIDGET";
+@@ -25,6 +26,13 @@ bus.on((event) => {
+     }
+ });
+ 
++const route = useRoute();
++watch(() => route.path, () => {
++    if (open.value) {
++        dismiss();
++    }
++});
++
+ function dismiss() {
+     bus.emit("CLOSE_WIDGET");
+ }
+diff --git a/src/components/basic/InputText.vue b/src/components/basic/InputText.vue
+index a9ab890..2cd8cdd 100644
+--- a/src/components/basic/InputText.vue
++++ b/src/components/basic/InputText.vue
+@@ -7,9 +7,9 @@
+             <div v-if="icon" class="pointer-events-none absolute inset-y-0 left-3 flex items-center">
+                 <span class="material-icons-round text-ls-400" v-text="icon" />
+             </div>
+-            <input ref="input" v-focus="autofocus" v-model="model" :id="id" :type="password ? 'password' : 'text'"
+-                :placeholder="placeholder" :autocomplete="autocomplete" :autofocus="autofocus" :required="required"
+-                :class="inputClass" class="w-full rounded-md border-0 py-2 pr-8 shadow-sm text-sm leading-6
++            <input ref="input" v-focus="autofocus && !isMobile()" v-model="model" :id="id" :type="password ? 'password' : 'text'"
++                :placeholder="placeholder" :autocomplete="autocomplete" :autofocus="autofocus && !isMobile()" :required="required"
++                :class="inputClass" class="w-full rounded-md border-0 py-2 pr-8 shadow-sm text-base leading-6 lg:text-sm lg:leading-6
+                 ring-1 ring-inset focus:ring-2 focus:ring-inset 
+                 dark:bg-white/5
+                 text-ls-900 dark:text-ds-0
+@@ -29,6 +29,8 @@
+ <script setup lang="ts">
+ import { computed, useTemplateRef } from 'vue';
+ 
++import { isMobile } from '@/mobile';
++
+ const input = useTemplateRef("input");
+ 
+ const vFocus = {
+diff --git a/src/components/basic/OrderableList.vue b/src/components/basic/OrderableList.vue
+index 1be464a..3764352 100644
+--- a/src/components/basic/OrderableList.vue
++++ b/src/components/basic/OrderableList.vue
+@@ -5,7 +5,7 @@
+             :style="{ height: `${props.items.length * rowHeight}px` }">
+             <TransitionGroup :name="isReordering ? 'reorder' : 'drop'" :css="isReordering">
+                 <div v-for="item, index of virtualItems" @click="e => clickItem(e, item)" :key="item.key"
+-                    :draggable="true" @dragstart="e => onDragStart(e, item)" @dragend="onDragEnd"
++                    :draggable="!isMobile" @dragstart="e => onDragStart(e, item)" @dragend="onDragEnd"
+                     class="absolute w-full"
+                     :style="{ translate: `0 ${rowOffset(firstVirtualIndex + index)}px`, height: `${itemHeight}px` }">
+ 
+@@ -31,6 +31,7 @@
+ import { computed, nextTick, ref, toRaw, useTemplateRef, watch } from 'vue';
+ import { useCached, useElementSize, useLastChanged, useMouseInElement, useMousePressed, useRafFn, useScroll } from '@vueuse/core';
+ 
++import { useIsMobile } from '@/mobile';
+ import useMultiselect from '@/multiselect';
+ 
+ const { divider = false, ...props } = defineProps<{
+@@ -46,6 +47,7 @@ const emit = defineEmits<{
+     'list-delete': [items: T[]]
+ }>();
+ 
++const isMobile = useIsMobile();
+ const viewport = useTemplateRef("viewport");
+ const wrapper = useTemplateRef("wrapper");
+ 
 diff --git a/src/components/basic/PageHeader.vue b/src/components/basic/PageHeader.vue
-index d8321bd..7346cf5 100644
+index d8321bd..015a9f1 100644
 --- a/src/components/basic/PageHeader.vue
 +++ b/src/components/basic/PageHeader.vue
-@@ -4,6 +4,7 @@
+@@ -1,10 +1,11 @@
+ <template>
+-    <div class="mt-11 mb-8 border-ls-200 dark:border-ds-700 flex flex-col xl:flex-row gap-x-8 gap-y-4 xl:items-center justify-between"
++    <div class="mt-1 lg:mt-11 mb-4 lg:mb-8 border-ls-200 dark:border-ds-700 flex flex-col xl:flex-row gap-x-8 gap-y-4 xl:items-center justify-between"
+         :class="{ 'border-b': !$slots.jumbo, 'pb-3': !$slots.jumbo }">
          <div class="min-w-0 flex flex-col items-stretch gap-y-4 xl:flex-row xl:items-center">
              <slot name="jumbo">
                  <div class="min-w-0 flex items-center">
+-                    <h3 class="text-4xl text-ls-500 dark:text-ds-400 whitespace-nowrap overflow-hidden text-ellipsis">
 +                    <slot name="pre-title" />
-                     <h3 class="text-4xl text-ls-500 dark:text-ds-400 whitespace-nowrap overflow-hidden text-ellipsis">
++                    <h3 class="text-2xl lg:text-4xl text-ls-500 dark:text-ds-400 whitespace-nowrap overflow-hidden text-ellipsis">
                          {{ title }}
                      </h3>
+                     <slot name="post-title" />
+diff --git a/src/components/basic/RowMenuButton.vue b/src/components/basic/RowMenuButton.vue
+new file mode 100644
+index 0000000..f0ddde7
+--- /dev/null
++++ b/src/components/basic/RowMenuButton.vue
+@@ -0,0 +1,25 @@
++<template>
++    <button v-if="isMobile" type="button" aria-label="More actions" data-pw="row-menu" @click.stop="openMenu"
++        @dblclick.stop class="size-11 shrink-0 flex items-center justify-center text-ls-400 dark:text-ds-500">
++        <span class="material-icons-round" aria-hidden="true">more_vert</span>
++    </button>
++</template>
++
++<script setup lang="ts">
++import { useIsMobile } from "@/mobile";
++
++const isMobile = useIsMobile();
++
++// Rows already open their context menu on right click. Touch screens have no
++// equivalent that works everywhere, so this button sends the same event.
++function openMenu(event: MouseEvent) {
++    const target = event.currentTarget as HTMLElement;
++    const { left, bottom } = target.getBoundingClientRect();
++    target.dispatchEvent(new MouseEvent("contextmenu", {
++        bubbles: true,
++        cancelable: true,
++        clientX: left,
++        clientY: bottom,
++    }));
++}
++</script>
+diff --git a/src/components/basic/SidePanelSetup.vue b/src/components/basic/SidePanelSetup.vue
+index b3763fc..22c9706 100644
+--- a/src/components/basic/SidePanelSetup.vue
++++ b/src/components/basic/SidePanelSetup.vue
+@@ -6,8 +6,8 @@
+             </ScreenFade>
+             <Transition appear name="slide">
+                 <div v-show="open"
+-                    class="pointer-events-auto absolute right-0 h-full flex flex-col w-screen max-w-2xl bg-ls-0 dark:bg-ds-900 p-12 shadow-xl">
+-                    <div class="absolute right-12 top-11">
++                    class="pointer-events-auto absolute right-0 h-full flex flex-col w-screen max-w-2xl bg-ls-0 dark:bg-ds-900 p-6 lg:p-12 shadow-xl">
++                    <div class="absolute right-6 lg:right-12 top-5 lg:top-11">
+                         <Button icon="close" severity="tertiary" @click="close" />
+                     </div>
+                     <div ref="panelContent" id="side-panel" class="-mr-4 pr-4 overflow-y-auto" />
+@@ -19,7 +19,8 @@
+ 
+ <script setup lang="ts">
+ import { useEventBus } from '@vueuse/core';
+-import { ref } from 'vue';
++import { ref, watch } from 'vue';
++import { useRoute } from 'vue-router';
+ 
+ import Button from "@/components/basic/Button.vue";
+ import ScreenDarkening from "@/components/basic/ScreenDarkening.vue";
+@@ -37,6 +38,14 @@ bus.on((event) => {
+     }
+ });
+ 
++// The page which provides the content of the panel is gone
++const route = useRoute();
++watch(() => route.path, () => {
++    if (open.value) {
++        close();
++    }
++});
++
+ function close() {
+     open.value = false;
+     bus.emit("CLOSE_PANEL");
+diff --git a/src/components/basic/Tabs.vue b/src/components/basic/Tabs.vue
+index 5065265..1656e64 100644
+--- a/src/components/basic/Tabs.vue
++++ b/src/components/basic/Tabs.vue
+@@ -1,5 +1,5 @@
+ <template>
+-    <div class="mb-8 flex space-x-4 whitespace-nowrap">
++    <div class="mb-8 flex shrink-0 overflow-x-auto lg:overflow-visible space-x-4 whitespace-nowrap">
+         <div v-for="tab in tabs" @click="current = tab.value" :data-pw="tab.testID"
+             class="h-10 flex items-center cursor-pointer rounded-md px-3 text-sm font-medium" :class="tab.value == current
+                 ? 'bg-accent-100 text-accent-700 dark:bg-ds-700 dark:text-ds-50'
+diff --git a/src/components/basic/VirtualTree.vue b/src/components/basic/VirtualTree.vue
+index f8c0698..5d69fbe 100644
+--- a/src/components/basic/VirtualTree.vue
++++ b/src/components/basic/VirtualTree.vue
+@@ -3,9 +3,9 @@
+         <div :list="visibleNodes" v-bind="containerProps" @keydown="onKeyDown" class="h-full">
+             <div v-bind="wrapperProps" ref="virtualList" tabindex="-1" class="outline-none">
+                 <VirtualTreeNode v-for="node in virtualNodes" :style="`height: ${itemHeight}px`" :node="node.data"
+-                    tabindex="-1" @node-toggle="toggleNode" @click="clickNode($event, node.data)"
+-                    @contextmenu="onNodeRightClick($event, node.data)" @dblclick="onNodeDoubleClick($event, node.data)"
+-                    draggable="true" @dragstart="onDragStart($event, node.data)" @drag="onDrag($event)"
++                    tabindex="-1" @node-toggle="toggleNode" @click="onNodeClick($event, node.data)"
++                    @contextmenu="onNodeRightClick($event, node.data)" @dblclick="isMobile || onNodeDoubleClick($event, node.data)"
++                    :draggable="!isMobile" @dragstart="onDragStart($event, node.data)" @drag="onDrag($event)"
+                     @dragend="onDragEnd($event)" :expanded="expandedKeys.has(node.data.key)"
+                     :focused="focusedKey == node.data.key" :selected="selectedKeys.has(node.data.key)">
+                 </VirtualTreeNode>
+@@ -30,6 +30,7 @@ import { vOnClickOutside } from "@vueuse/components";
+ 
+ import VirtualTreeNode from "@/components/basic/VirtualTreeNode.vue";
+ import { saveScrollState, useHistory } from '@/history';
++import { useIsMobile } from '@/mobile';
+ import useMultiselect from '@/multiselect';
+ 
+ export interface Node {
+@@ -57,6 +58,7 @@ const emit = defineEmits<{
+     "nodes-restored": [],
+ }>();
+ 
++const isMobile = useIsMobile();
+ const virtualList = useTemplateRef("virtualList");
+ 
+ const visibleKeys = computed(() => {
+@@ -133,6 +135,13 @@ function toggleNode(node: T) {
+     virtualList.value?.focus();
+ }
+ 
++function onNodeClick(event: MouseEvent, node: T) {
++    clickNode(event, node);
++    if (isMobile.value) {
++        onNodeDoubleClick(event, node);
++    }
++}
++
+ function onNodeDoubleClick(event: MouseEvent, node: T) {
+     if (!node.leaf) {
+         toggleNode(node);
+diff --git a/src/components/basic/VirtualTreeNode.vue b/src/components/basic/VirtualTreeNode.vue
+index 7c662c1..a08e13e 100644
+--- a/src/components/basic/VirtualTreeNode.vue
++++ b/src/components/basic/VirtualTreeNode.vue
+@@ -1,6 +1,6 @@
+ <template>
+     <div data-pw="node" tabindex="0"
+-        class="group flex items-center px-2 py-1 min-w-fit rounded-sm cursor-pointer hover:bg-ls-100 dark:hover:bg-ds-800"
++        class="group flex items-center px-2 py-1 lg:min-w-fit rounded-sm cursor-pointer hover:bg-ls-100 dark:hover:bg-ds-800"
+         :class="rootClass" :style="rootStyle">
+         <button type="button" @mousedown.prevent @click.stop="toggle" data-pw="toggle" class="size-7 pt-1 shrink-0 "
+             :class="{ invisible: node.leaf }" tabindex="-1">
+@@ -10,13 +10,15 @@
+             </span>
+         </button>
+         <span v-text="node.icon" :class="iconClass" class="material-icons-round mr-2" />
+-        <span v-text="props.node.label" class="text-nowrap" />
++        <span v-text="props.node.label" class="grow lg:grow-0 truncate lg:overflow-visible" />
++        <RowMenuButton class="-mr-2 -my-1" />
+     </div>
+ </template>
+ 
+ <script setup lang="ts" generic="T extends Node">
+ import { computed, StyleValue } from 'vue';
+ 
++import RowMenuButton from '@/components/basic/RowMenuButton.vue';
+ import Spinner from '@/components/basic/Spinner.vue';
+ import { Node } from "@/components/basic/VirtualTree.vue";
+ 
+diff --git a/src/components/library/Album.vue b/src/components/library/Album.vue
+index 8cc1cba..f0ed283 100644
+--- a/src/components/library/Album.vue
++++ b/src/components/library/Album.vue
+@@ -74,8 +74,8 @@
+ 							<AlbumSong ref="albumSongs" v-for="_i of [0]" :song="song"
+ 								:selected="selectedKeys.has(song.path)" :focused="focusedKey == song.path"
+ 								:is-last="index == songs.length - 1"
+-								@click="clickItem($event, { key: song.path, ...song })"
+-								@dblclick="onSongDoubleClicked(song)"
++								@click="onSongClicked($event, song)"
++								@dblclick="isMobile || onSongDoubleClicked(song)"
+ 								@contextmenu="(e: MouseEvent) => onSongRightClicked(e, song)" />
+ 							<template #drag-preview="{ payload }">
+ 								<div class="flex items-center gap-2">
+@@ -120,11 +120,13 @@ import AlbumSong from '@/components/library/AlbumSong.vue';
+ import { DndPayloadAlbum, DndPayloadSongs } from "@/dnd";
+ import { isFakeArtist } from "@/format";
+ import { saveScrollState, useHistory } from "@/history";
++import { useIsMobile } from "@/mobile";
+ import { makeArtistURL, makeGenreURL, makeSongURL } from "@/router";
+ import { usePlaybackStore } from "@/stores/playback";
+ import { useSongsStore } from "@/stores/songs";
+ import useMultiselect from "@/multiselect";
+ 
++const isMobile = useIsMobile();
+ const playback = usePlaybackStore();
+ const songs = useSongsStore();
+ const router = useRouter();
+@@ -245,6 +247,14 @@ function onGenreClicked(name: string) {
+ 	router.push(makeGenreURL(name));
+ }
+ 
++function onSongClicked(event: MouseEvent, song: Song) {
++	clickItem(event, { key: song.path, ...song });
++	if (isMobile.value && album.value) {
++		const paths = album.value.songs.map(s => s.path);
++		playback.playFrom(paths, paths.indexOf(song.path));
++	}
++}
++
+ function onSongDoubleClicked(song: Song) {
+ 	playback.clear();
+ 	playback.stop();
+diff --git a/src/components/library/AlbumGrid.vue b/src/components/library/AlbumGrid.vue
+index 3d9903d..f067d26 100644
+--- a/src/components/library/AlbumGrid.vue
++++ b/src/components/library/AlbumGrid.vue
+@@ -17,11 +17,12 @@
+ </template>
+ 
+ <script setup lang="ts">
+-import { computed, ref, useTemplateRef } from 'vue';
++import { computed, useTemplateRef } from 'vue';
+ import { useElementSize, useMediaQuery, useScroll } from '@vueuse/core';
+ 
+ import { AlbumHeader } from '@/api/dto';
+ import AlbumGridCell from '@/components/library/AlbumGridCell.vue';
++import { useIsMobile } from '@/mobile';
+ 
+ const props = defineProps<{
+     albums: AlbumHeader[],
+@@ -29,7 +30,8 @@ const props = defineProps<{
+     maxRows?: number,
+ }>();
+ 
+-const gapSize = ref(32);
++const isMobile = useIsMobile();
++const gapSize = computed(() => isMobile.value ? 16 : 32);
+ 
+ const isTinyScreen = useMediaQuery("(width < 80rem)");
+ const isSmallScreen = useMediaQuery("(width < 96rem)");
+diff --git a/src/components/library/AlbumSong.vue b/src/components/library/AlbumSong.vue
+index c8f0b70..f81a312 100644
+--- a/src/components/library/AlbumSong.vue
++++ b/src/components/library/AlbumSong.vue
+@@ -11,7 +11,7 @@
+             selected ? 'text-accent-500 dark:text-accent-700' : 'text-ls-500 dark:text-ds-400',
+             song.track_number ? '' : 'opacity-0',
+         ]" />
+-        <div class="z-10 grow mb-2 pb-2 border-ls-200 dark:border-ds-700" :class="isLast ? 'border-0' : 'border-b'">
++        <div class="z-10 grow min-w-0 mb-2 pb-2 border-ls-200 dark:border-ds-700" :class="isLast ? 'border-0' : 'border-b'">
+             <span v-text="formatTitle(song)"
+                 :class="selected ? 'text-accent-700 dark:text-accent-600' : 'text-ls-700 dark:text-ds-300'" />
+             <span v-if="artists?.length"
+@@ -25,6 +25,7 @@
+                 <span v-text="`)`" />
+             </span>
+         </div>
++        <RowMenuButton class="z-10 -mt-2.5 -ml-4 -mr-2 -mb-1" />
+     </div>
+ </template>
+ 
+@@ -33,7 +34,9 @@ import { computed } from 'vue';
+ import { useRouter } from 'vue-router';
+ 
+ import { Song } from '@/api/dto';
++import RowMenuButton from '@/components/basic/RowMenuButton.vue';
+ import { formatTitle, isFakeArtist } from '@/format';
++import { isMobile } from '@/mobile';
+ import { makeArtistURL } from '@/router';
+ 
+ const router = useRouter();
+@@ -58,6 +61,10 @@ function onArtistClicked(event: MouseEvent, name: string) {
+     if (event.ctrlKey || event.shiftKey) {
+         return;
+     }
++    if (isMobile()) {
++        // Too small to aim at with a finger. The tap plays the song instead.
++        return;
++    }
+     if (!isFakeArtist(name)) {
+         router.push(makeArtistURL(name));
+     }
 diff --git a/src/components/library/Artist.vue b/src/components/library/Artist.vue
 index bccff5b..d644698 100644
 --- a/src/components/library/Artist.vue
@@ -218,11 +989,373 @@ index ab23ef1..4b479b7 100644
  import { pluralize } from '@/format';
  import { makeArtistURL, makeGenreURL } from "@/router";
  import { ArtistListMode, usePreferencesStore } from '@/stores/preferences';
+diff --git a/src/components/library/Files.vue b/src/components/library/Files.vue
+index e66409b..eec7977 100644
+--- a/src/components/library/Files.vue
++++ b/src/components/library/Files.vue
+@@ -72,10 +72,12 @@ import { Node } from "@/components/basic/VirtualTree.vue";
+ import { DndPayloadFiles, useDragAndDrop } from '@/dnd';
+ import { getPathTail } from '@/format';
+ import { useHistory } from "@/history";
++import { useIsMobile } from "@/mobile";
+ import { makeSongURL } from "@/router";
+ import { usePlaybackStore } from "@/stores/playback";
+ import { useSongsStore } from "@/stores/songs";
+ 
++const isMobile = useIsMobile();
+ const playback = usePlaybackStore();
+ const router = useRouter();
+ const songs = useSongsStore();
+@@ -244,7 +246,13 @@ function flattenSelectionFiltered(): string[] {
+ }
+ 
+ function playSong(node: Node) {
+-	if (node.leaf) {
++	if (node.leaf && isMobile.value) {
++		// Continue with the rest of the folder, since there is no other way to select several files
++		const parentPath = (path: string) => path.substring(0, Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")));
++		const nodes = showFiltered.value ? filterTreeModel.value : treeModel.value;
++		const paths = nodes.filter(n => n.leaf && parentPath(n.key) == parentPath(node.key)).map(n => n.key);
++		playback.playFrom(paths, paths.indexOf(node.key));
++	} else if (node.leaf) {
+ 		playback.clear();
+ 		playback.stop();
+ 		playback.queueTracks([node.key]);
+diff --git a/src/components/playback/MiniPlayer.vue b/src/components/playback/MiniPlayer.vue
+new file mode 100644
+index 0000000..273f8b3
+--- /dev/null
++++ b/src/components/playback/MiniPlayer.vue
+@@ -0,0 +1,58 @@
++<template>
++    <div data-pw="mini-player" class="relative flex items-center h-16 pl-2 pr-1 gap-1">
++        <div class="absolute top-0 inset-x-0 h-0.5 bg-ls-200 dark:bg-ds-700" aria-hidden="true">
++            <div class="h-full bg-accent-600" :style="{ width: `${100 * progress}%` }" />
++        </div>
++        <button type="button" @click="emit('expand')" aria-label="Show player" data-pw="expand-player"
++            class="grow min-w-0 flex items-center gap-3 text-left">
++            <div class="size-12 shrink-0">
++                <AlbumArt :url="artworkURL" />
++            </div>
++            <div class="min-w-0 flex flex-col">
++                <span v-text="song ? formatTitle(song) : ''"
++                    class="truncate text-sm font-medium text-ls-900 dark:text-ds-200" />
++                <span v-text="artists" class="truncate text-xs text-ls-500 dark:text-ds-400" />
++            </div>
++        </button>
++        <span v-if="error" class="material-icons-round text-red-500" role="img" :aria-label="error">error_outline</span>
++        <button type="button" @click="paused ? emit('play') : emit('pause')" :aria-label="paused ? 'Play' : 'Pause'"
++            data-pw="mini-toggle" class="size-12 shrink-0 flex items-center justify-center text-ls-900 dark:text-ds-0">
++            <span class="material-icons-round text-4xl" aria-hidden="true">{{ paused ? "play_arrow" : "pause" }}</span>
++        </button>
++        <button type="button" @click="emit('next')" :disabled="!playback.hasNext()" aria-label="Next song"
++            class="size-12 shrink-0 flex items-center justify-center text-ls-900 dark:text-ds-0 disabled:text-ls-400 dark:disabled:text-ds-700">
++            <span class="material-icons-round text-3xl" aria-hidden="true">skip_next</span>
++        </button>
++    </div>
++</template>
++
++<script setup lang="ts">
++import { computed } from "vue";
++
++import { makeThumbnailURL } from "@/api/endpoints";
++import AlbumArt from "@/components/AlbumArt.vue";
++import { formatArtists, formatTitle } from "@/format";
++import { usePlaybackStore } from "@/stores/playback";
++
++const playback = usePlaybackStore();
++
++defineProps<{
++    error: string | null,
++    paused: boolean,
++    progress: number,
++}>();
++
++const emit = defineEmits<{
++    "expand": [],
++    "next": [],
++    "pause": [],
++    "play": [],
++}>();
++
++const song = computed(() => playback.currentSong);
++const artworkURL = computed(() => song.value?.artwork ? makeThumbnailURL(song.value.artwork, "tiny") : undefined);
++const artists = computed(() => {
++    const names = song.value?.artists?.length ? song.value.artists : song.value?.album_artists;
++    return names?.length ? formatArtists(names) : "Unknown Artist";
++});
++</script>
+diff --git a/src/components/playback/Player.vue b/src/components/playback/Player.vue
+index 40fd501..4c39266 100644
+--- a/src/components/playback/Player.vue
++++ b/src/components/playback/Player.vue
+@@ -1,33 +1,57 @@
+ <template>
+ 	<div data-pw="player"
+-		class="relative flex flex-col gap-y-8 justify-center items-stretch min-h-0 lg:flex-row lg:items-center p-4 lg:px-8 bg-ls-0 dark:bg-ds-900 whitespace-nowrap">
++		v-show="!mobile || expanded || playback.currentTrack"
++		class="relative flex flex-col justify-center items-stretch min-h-0 lg:flex-row lg:items-center lg:p-4 lg:px-8 bg-ls-0 dark:bg-ds-900 whitespace-nowrap"
++		:class="expanded ? 'gap-y-8 p-4' : ''">
+ 		<audio ref="htmlAudio" v-if="audioURL" v-bind:src="audioURL" @timeupdate="onTimeUpdate" @error="onPlaybackError"
+ 			@ended="onEnded" @pause="onPaused" @playing="onPlaying" @waiting="onWaiting" />
+-		<PlayerAlbum :mini-player="isMiniPlayer" class="lg:basis-80 min-w-0 min-h-0 lg:grow shrink" />
+-		<PlayerSong :mini-player="isMiniPlayer" :seconds-played="secondsPlayed" :duration="duration"
++		<MiniPlayer v-if="mobile && !expanded" :error="error" :paused="paused" :progress="trackProgress"
++			@expand="emit('expand')" @play="play" @pause="pause" @next="skipNext" />
++		<template v-else>
++		<div v-if="mobile" class="shrink-0 -mt-2 -mx-2 -mb-6 grid grid-cols-[3rem_1fr_3rem] items-center">
++			<button type="button" @click="emit('collapse')" aria-label="Hide player" data-pw="collapse-player"
++				class="size-12 flex items-center justify-center text-ls-500 dark:text-ds-400">
++				<span class="material-icons-round text-3xl" aria-hidden="true">expand_more</span>
++			</button>
++			<span class="text-center text-sm font-medium text-ls-500 dark:text-ds-400">Now Playing</span>
++		</div>
++		<PlayerAlbum v-if="!mobile || !isShort" :mini-player="mobile" class="lg:basis-80 min-w-0 min-h-0 lg:grow shrink" />
++		<PlayerSong :mini-player="mobile && !isShort" :seconds-played="secondsPlayed" :duration="duration"
+ 			:progress="trackProgress" @seek="seekTo" class="lg:grow-[8] lg:basis-80 min-w-32 lg:mx-8 xl:mx-16" />
+ 		<PlayerControls class="lg:basis-80 lg:min-w-0 lg:grow lg:shrink" v-model:volume="volume" :paused="paused"
+ 			:buffering="buffering" :error="error" @play="play" @pause="pause" @previous="skipPrevious"
+ 			@next="skipNext" />
++		</template>
+ 	</div>
+ </template>
+ 
+ <script setup lang="ts">
+ import { computed, nextTick, onMounted, Ref, ref, useTemplateRef, watch } from "vue";
+-import { useMediaQuery } from "@vueuse/core";
+ 
+ import { makeAudioURL, makeThumbnailURL } from "@/api/endpoints";
++import MiniPlayer from "@/components/playback/MiniPlayer.vue";
+ import PlayerAlbum from "@/components/playback/PlayerAlbum.vue";
+ import PlayerControls from "@/components/playback/PlayerControls.vue";
+ import PlayerSong from "@/components/playback/PlayerSong.vue";
+ import notify from "@/notify";
+ import { usePlaybackStore } from "@/stores/playback";
+-import { useTimeoutPoll } from "@vueuse/core";
++import { useMediaQuery, useTimeoutPoll } from "@vueuse/core";
+ import { formatSong } from "@/format";
+ 
+ const playback = usePlaybackStore();
+ 
+-const isMiniPlayer = useMediaQuery("(width < 64rem)");
++// No room for artwork, for example on a phone held sideways
++const isShort = useMediaQuery("(height < 30rem)");
++
++defineProps<{
++	mobile: boolean,
++	expanded: boolean,
++}>();
++
++const emit = defineEmits<{
++	"expand": [],
++	"collapse": [],
++}>();
+ 
+ const secondsPlayed = ref(0);
+ const duration = ref(1);
+diff --git a/src/components/playback/PlayerAlbum.vue b/src/components/playback/PlayerAlbum.vue
+index 8fe88f5..b33697c 100644
+--- a/src/components/playback/PlayerAlbum.vue
++++ b/src/components/playback/PlayerAlbum.vue
+@@ -1,5 +1,5 @@
+ <template>
+-    <div class="flex flex-col lg:flex-row lg:items-center" :class="{ 'pointer-events-none': miniPlayer }">
++    <div class="flex flex-col lg:flex-row lg:items-center">
+         <!-- TODO tooltips -->
+         <div @click="onAlbumClicked" :class="albumURL ? 'cursor-pointer' : ''"
+             class="min-h-0 lg:shrink-0 lg:w-24 lg:h-24">
+diff --git a/src/components/playback/PlayerSong.vue b/src/components/playback/PlayerSong.vue
+index bb5b0dd..d1e225c 100644
+--- a/src/components/playback/PlayerSong.vue
++++ b/src/components/playback/PlayerSong.vue
+@@ -1,7 +1,6 @@
+ <template>
+     <div class="flex flex-col gap-4">
+-        <div class="flex justify-center items-center px-2 text-md lg:text-sm text-ls-900 dark:text-ds-200 gap-1"
+-            :class="{ 'pointer-events-none': miniPlayer }">
++        <div class="flex justify-center items-center px-2 text-md lg:text-sm text-ls-900 dark:text-ds-200 gap-1">
+             <div v-if="artists && !miniPlayer" class="overflow-hidden text-ellipsis">
+                 <span v-for="artist, index in artists">
+                     <span @click="onArtistClicked(artist)"
+diff --git a/src/components/playback/Playlist.vue b/src/components/playback/Playlist.vue
+index 3d55b3d..c34df7c 100644
+--- a/src/components/playback/Playlist.vue
++++ b/src/components/playback/Playlist.vue
+@@ -1,6 +1,6 @@
+ <template>
+ 
+-	<div class="flex flex-col py-8 pl-8 xl:pl-16 pr-8 bg-ls-0 dark:bg-ds-900">
++	<div class="flex flex-col lg:py-8 lg:pl-8 xl:pl-16 lg:pr-8 bg-ls-0 dark:bg-ds-900">
+ 
+ 		<div class="relative flex gap-2">
+ 			<ScreenFade>
+@@ -32,7 +32,7 @@
+ 
+ 		<PageHeader :title="playlistName || 'New Playlist'" :actions="pageActions" />
+ 
+-		<div class="mb-8 flex items-center justify-between">
++		<div class="mb-4 lg:mb-8 flex items-center justify-between">
+ 			<div class="flex gap-4">
+ 				<Select class="w-40 xl:w-48" v-model="playbackOrder" :options="playbackOrderOptions" />
+ 				<Button label="Shuffle" severity="secondary" size="base" icon="shuffle" @click="playback.shuffle" />
+@@ -43,7 +43,7 @@
+ 		</div>
+ 
+ 		<div data-pw="playlist-songs" class="grow relative min-h-0">
+-			<OrderableList ref="orderableList" class="h-full -ml-8 -mr-4 pr-4" :items="playback.playlist"
++			<OrderableList ref="orderableList" class="h-full -ml-4 lg:-ml-8 -mr-4 pr-4" :items="playback.playlist"
+ 				:item-height="itemHeight" :show-drop-preview="activeDnD != undefined" @keydown="onKeyDown"
+ 				@list-reorder="onReorder" @list-delete="playback.removeTracks" @list-drop="onDrop">
+ 				<template #default="{ item, index, selected, focused }">
+@@ -66,7 +66,10 @@
+ 			<ContextMenu ref="contextMenu" :items="contextMenuItems" />
+ 			<div v-if="!playback.playlist.length"
+ 				class="pointer-events-none absolute top-0 left-0 bottom-0 right-0 flex items-center justify-center text-center">
+-				<BlankStateFiller icon="queue">
++				<BlankStateFiller v-if="isMobile" icon="queue">
++					Tap a song to play it, or queue<br />albums from your collection.
++				</BlankStateFiller>
++				<BlankStateFiller v-else icon="queue">
+ 					Make a playlist by dragging music<br />from your collection to here.
+ 				</BlankStateFiller>
+ 			</div>
+@@ -94,6 +97,7 @@ import OrderableList from '@/components/basic/OrderableList.vue';
+ import SidePanel from '@/components/basic/SidePanel.vue';
+ import PlaylistSong from '@/components/playback/PlaylistSong.vue';
+ import { useDragAndDrop } from '@/dnd';
++import { useIsMobile } from "@/mobile";
+ import { makeAlbumURLFromSongPaths, makeSongURL } from "@/router";
+ import { usePlaybackStore, PlaylistEntry, PlaybackOrder } from '@/stores/playback';
+ import { usePlaylistsStore } from "@/stores/playlists";
+@@ -104,6 +108,7 @@ const Stats = defineAsyncComponent(() =>
+ 	import('@/components/playback/Stats.vue')
+ )
+ 
++const isMobile = useIsMobile();
+ const playback = usePlaybackStore();
+ const playlists = usePlaylistsStore();
+ const preferences = usePreferencesStore();
+@@ -113,7 +118,7 @@ const songs = useSongsStore();
+ const orderableList = useTemplateRef("orderableList");
+ 
+ const compact = computed(() => preferences.playlistDisplayMode == "compact");
+-const itemHeight = computed(() => compact.value ? 32 : 48);
++const itemHeight = computed(() => isMobile.value ? (compact.value ? 44 : 60) : (compact.value ? 32 : 48));
+ 
+ const savingPlaylist = ref(false);
+ const playlistName = computed({
+diff --git a/src/components/playback/PlaylistSong.vue b/src/components/playback/PlaylistSong.vue
+index 230fe78..84b63bf 100644
+--- a/src/components/playback/PlaylistSong.vue
++++ b/src/components/playback/PlaylistSong.vue
+@@ -1,7 +1,7 @@
+ <template>
+-    <div @dblclick="playback.play(entry)" data-pw="playlist-song" class="flex" :style="{ height: height + 'px' }">
++    <div @click="isMobile && playback.play(entry)" @dblclick="isMobile || playback.play(entry)" data-pw="playlist-song" class="flex" :style="{ height: height + 'px' }">
+         <!-- TODO tooltips -->
+-        <div class="basis-8 shrink-0 flex justify-center items-center" :class="!compact ? '-translate-x-2' : ''">
++        <div class="basis-4 lg:basis-8 shrink-0 flex justify-center items-center" :class="!compact ? '-translate-x-2' : ''">
+             <span v-if="isCurrent"
+                 class="material-icons-round text-ls-600 dark:text-ds-300 translate-x-1.5 xl:translate-x-0">play_arrow</span>
+         </div>
+@@ -15,7 +15,9 @@ import { computed } from 'vue';
+ 
+ import { PlaylistEntry, usePlaybackStore } from "@/stores/playback";
+ import SongListRow from '@/components/SongListRow.vue';
++import { useIsMobile } from '@/mobile';
+ 
++const isMobile = useIsMobile();
+ const playback = usePlaybackStore();
+ 
+ const props = defineProps<{
+diff --git a/src/components/settings/Preferences.vue b/src/components/settings/Preferences.vue
+index 75b4abd..467fd4d 100644
+--- a/src/components/settings/Preferences.vue
++++ b/src/components/settings/Preferences.vue
+@@ -3,13 +3,13 @@
+ 		<Section class="flex flex-col gap-8">
+ 			<Select v-model="theme" label="Theme" :options="themeOptions" data-pw="theme" class="w-48" />
+ 			<Slider v-model="preferences.accentBaseHue" label="Accent Hue" size="lg" :min="0" :max="360"
+-				data-pw="accent-hue" class="w-80">
++				data-pw="accent-hue" class="w-80 max-w-full">
+ 				<template #fill>
+ 					<div class="absolute h-full w-full rounded-full" :style="hueScale" />
+ 				</template>
+ 			</Slider>
+ 			<Slider v-model="preferences.accentChromaMultiplier" label="Accent Saturation" size="lg"
+-				:min="minChromaMultiplier" :max="maxChromaMultiplier" data-pw="accent-saturation" class="w-80">
++				:min="minChromaMultiplier" :max="maxChromaMultiplier" data-pw="accent-saturation" class="w-80 max-w-full">
+ 				<template #fill>
+ 					<div class="absolute h-full w-full rounded-full" :style="chromaScale" />
+ 				</template>
+diff --git a/src/components/settings/Users.vue b/src/components/settings/Users.vue
+index 02a4329..b754a16 100644
+--- a/src/components/settings/Users.vue
++++ b/src/components/settings/Users.vue
+@@ -20,9 +20,9 @@
+ 					<div v-text="newUser.name || 'New User'" class="font-medium text-ls-600 dark:text-ds-300" />
+ 				</div>
+ 
+-				<InputText v-model="newUser.name" id="username" label="Username" icon="face" autofocus class="w-80"
++				<InputText v-model="newUser.name" id="username" label="Username" icon="face" autofocus class="w-80 max-w-full"
+ 					:error="!validNewUserName && !!newUser.name.length" />
+-				<InputText v-model="newUser.password" id="password" label="Password" icon="key" password class="w-80" />
++				<InputText v-model="newUser.password" id="password" label="Password" icon="key" password class="w-80 max-w-full" />
+ 				<Button label="Create User" icon="person_add" severity="primary" size="xl" data-pw="create-user"
+ 					@click="endCreateUser" :disabled="!validNewUser" class="self-end" />
+ 			</Section>
+diff --git a/src/mobile.ts b/src/mobile.ts
+new file mode 100644
+index 0000000..8ee316c
+--- /dev/null
++++ b/src/mobile.ts
+@@ -0,0 +1,16 @@
++import { useMediaQuery } from "@vueuse/core";
++
++// Below this width (the `lg` breakpoint of the Tailwind configuration), the
++// user interface shows one page at a time with a navigation bar at the bottom.
++export const mobileQuery = "(width < 60rem)";
++
++export const nowPlayingURL = "/now-playing";
++export const queueURL = "/queue";
++
++export function useIsMobile() {
++	return useMediaQuery(mobileQuery);
++}
++
++export function isMobile() {
++	return window.matchMedia(mobileQuery).matches;
++}
 diff --git a/src/router.ts b/src/router.ts
-index e3f279a..ec38b8d 100644
+index e3f279a..5f8428c 100644
 --- a/src/router.ts
 +++ b/src/router.ts
-@@ -108,6 +108,31 @@ const router = createRouter({
+@@ -4,6 +4,7 @@ import { Song } from "@/api/dto";
+ import App from "@/components/App.vue";
+ import Auth from "@/components/Auth.vue";
+ import NotFound from "@/components/NotFound.vue";
++import Queue from "@/components/playback/Playlist.vue";
+ import Album from "@/components/library/Album.vue";
+ import Albums from "@/components/library/Albums.vue";
+ import Artist from "@/components/library/Artist.vue";
+@@ -24,6 +25,7 @@ import SettingsCollection from "@/components/settings/Collection.vue";
+ import SettingsDDNS from "@/components/settings/DDNS.vue";
+ import SettingsPreferences from "@/components/settings/Preferences.vue";
+ import SettingsUsers from "@/components/settings/Users.vue";
++import { isMobile, nowPlayingURL, queueURL } from "@/mobile";
+ import { useInitialSetupStore } from "@/stores/initial-setup";
+ import { useSongsStore } from "@/stores/songs";
+ import { useUserStore } from "@/stores/user";
+@@ -72,6 +74,8 @@ const routes = [
+ 		meta: { requiresAuth: true, requiresInitialSetupComplete: true },
+ 		children: [
+ 			{ path: "/files", component: Files },
++			{ path: nowPlayingURL, component: { render: () => null } },
++			{ path: queueURL, component: Queue },
+ 			{ path: "/genres", component: Genres },
+ 			{
+ 				path: "/genres/:name", component: Genre, props: true, children: [
+@@ -108,6 +112,31 @@ const router = createRouter({
  	routes,
  });
  
@@ -254,7 +1387,7 @@ index e3f279a..ec38b8d 100644
  router.beforeEach(async (to, from, next) => {
  	const initialSetup = useInitialSetupStore();
  
-@@ -128,6 +153,7 @@ router.beforeEach(async (to, from, next) => {
+@@ -128,6 +157,7 @@ router.beforeEach(async (to, from, next) => {
  	// Re-route to auth if needed
  	if (to.matched.some(record => record.meta.requiresAuth)) {
  		if (!isLoggedIn) {
@@ -262,14 +1395,14 @@ index e3f279a..ec38b8d 100644
  			return next("/auth");
  		}
  	}
-@@ -148,7 +174,13 @@ router.beforeEach(async (to, from, next) => {
+@@ -148,7 +178,13 @@ router.beforeEach(async (to, from, next) => {
  
  	// Default entry-point
  	if (to.path == "/") {
 -		return next("/files");
 +		const returnTo = isLoggedIn ? getReturnTo() : null;
 +		clearReturnTo();
-+		return next(returnTo || "/files");
++		return next(returnTo || (isMobile() ? "/albums" : "/files"));
 +	}
 +
 +	if (isLoggedIn) {
@@ -277,3 +1410,32 @@ index e3f279a..ec38b8d 100644
  	}
  
  	next();
+diff --git a/src/stores/playback.ts b/src/stores/playback.ts
+index 1329754..713f04f 100644
+--- a/src/stores/playback.ts
++++ b/src/stores/playback.ts
+@@ -177,6 +177,16 @@ export const usePlaybackStore = defineStore("playback", () => {
+ 		savePlaylist();
+ 	}
+ 
++	function playFrom(tracks: string[], index: number) {
++		clear();
++		stop();
++		queueTracks(tracks);
++		const track = playlist.value[index];
++		if (track) {
++			play(track);
++		}
++	}
++
+ 	function reset() {
+ 		name.value = "";
+ 		playbackOrder.value = "default";
+@@ -263,6 +273,7 @@ export const usePlaybackStore = defineStore("playback", () => {
+ 		hasNext,
+ 		next,
+ 		play,
++		playFrom,
+ 		previous,
+ 		queueTracks,
+ 		removeTracks,
