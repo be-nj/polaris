@@ -117,6 +117,7 @@ pub struct Scanner {
 	file_watcher: Arc<RwLock<Option<Debouncer<RecommendedWatcher, RecommendedCache>>>>,
 	on_file_change: Arc<Notify>,
 	pending_scan: Arc<Notify>,
+	on_scan_complete: Arc<Notify>,
 	status: Arc<RwLock<Status>>,
 	parameters: Arc<RwLock<Option<Parameters>>>,
 }
@@ -132,6 +133,7 @@ impl Scanner {
 			file_watcher: Arc::default(),
 			on_file_change: Arc::default(),
 			pending_scan: Arc::new(Notify::new()),
+			on_scan_complete: Arc::default(),
 			status: Arc::new(RwLock::new(Status::default())),
 			parameters: Arc::default(),
 		};
@@ -246,6 +248,12 @@ impl Scanner {
 
 	pub async fn get_status(&self) -> Status {
 		self.status.read().await.clone()
+	}
+
+	/// Waits for a scan to complete, or returns immediately if one did since the last call.
+	/// This only supports a single caller.
+	pub async fn wait_for_scan_completion(&self) {
+		self.on_scan_complete.notified().await;
 	}
 
 	pub fn queue_scan(&self) {
@@ -399,6 +407,7 @@ impl Scanner {
 			status.state = State::UpToDate;
 			status.last_end_time = Some(SystemTime::now());
 		}
+		self.on_scan_complete.notify_one();
 
 		info!(
 			"Collection scan took {} seconds",

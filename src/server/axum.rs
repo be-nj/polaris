@@ -82,6 +82,12 @@ impl FromRef<App> for app::artist_image::Manager {
 	}
 }
 
+impl FromRef<App> for app::loudness::Manager {
+	fn from_ref(app: &App) -> Self {
+		app.loudness_manager.clone()
+	}
+}
+
 impl FromRef<App> for app::peaks::Manager {
 	fn from_ref(app: &App) -> Self {
 		app.peaks_manager.clone()

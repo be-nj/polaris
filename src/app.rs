@@ -13,6 +13,7 @@ pub mod config;
 pub mod ddns;
 pub mod formats;
 pub mod index;
+pub mod loudness;
 pub mod ndb;
 pub mod oidc;
 pub mod peaks;
@@ -58,6 +59,11 @@ pub enum Error {
 	TranscodingUnavailable,
 	#[error("Could not transcode audio file: {0}")]
 	Transcoding(PathBuf),
+
+	#[error("Could not measure the loudness of audio file: {0}")]
+	LoudnessMeasurement(PathBuf),
+	#[error(transparent)]
+	LoudnessSerialization(bitcode::Error),
 
 	#[error("No tracks found in audio file: {0}")]
 	MediaEmpty(PathBuf),
@@ -195,6 +201,7 @@ pub struct App {
 	pub index_manager: index::Manager,
 	pub config_manager: config::Manager,
 	pub oidc_manager: oidc::Manager,
+	pub loudness_manager: loudness::Manager,
 	pub peaks_manager: peaks::Manager,
 	pub playlist_manager: playlist::Manager,
 	pub thumbnail_manager: thumbnail::Manager,
@@ -236,7 +243,18 @@ impl App {
 			.unwrap_or_else(|| PathBuf::from("ffmpeg"));
 		let transcode_manager = transcode::Manager::new(
 			paths.cache_dir_path.join("transcodes"),
+			ffmpeg_path.clone(),
+			config_manager.clone(),
+		);
+
+		let loudness_manager = loudness::Manager::new(
+			paths.cache_dir_path.join("loudness"),
 			ffmpeg_path,
+			transcode_manager.clone(),
+		);
+		loudness_manager.measure_collection_after_scans(
+			scanner.clone(),
+			index_manager.clone(),
 			config_manager.clone(),
 		);
 
@@ -254,6 +272,7 @@ impl App {
 			index_manager,
 			config_manager,
 			oidc_manager,
+			loudness_manager,
 			peaks_manager,
 			playlist_manager,
 			thumbnail_manager,

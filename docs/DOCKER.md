@@ -1,6 +1,6 @@
 # Running Polaris with Docker
 
-The Polaris Docker image contains everything needed to run Polaris: the server, the web client, and FFmpeg for [transcoding](TRANSCODING.md).
+The Polaris Docker image contains everything needed to run Polaris: the server, the web client, and FFmpeg for [transcoding](TRANSCODING.md) and [measuring the loudness of songs](LOUDNESS.md).
 
 ## Quick start
 
@@ -28,7 +28,7 @@ Polaris stores its files in three folders next to `docker-compose.yml`:
 | ---------- | --------------------------------------------------------------------------------------------------- |
 | `./config` | `polaris.toml`, the [configuration file](CONFIGURATION.md). You can edit it while Polaris is running. |
 | `./data`   | Playlists, the collection index and the secret used to sign users in. Worth backing up.               |
-| `./cache`  | Thumbnails, waveforms and transcoded songs. Can be deleted at any time.                               |
+| `./cache`  | Thumbnails, waveforms, loudness of songs and transcoded songs. Can be deleted at any time.            |
 
 ## Updating
 
