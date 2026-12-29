@@ -1,5 +1,5 @@
 diff --git a/src/api/dto.ts b/src/api/dto.ts
-index 33d3683..a90eba4 100644
+index 33d3683..ed3ac46 100644
 --- a/src/api/dto.ts
 +++ b/src/api/dto.ts
 @@ -65,6 +65,7 @@ export interface Genre extends GenreHeader {
@@ -10,11 +10,40 @@ index 33d3683..a90eba4 100644
  	num_albums_as_performer: number;
  	num_albums_as_additional_performer: number;
  	num_albums_as_composer: number;
+@@ -127,6 +128,11 @@ export interface Song {
+ 
+ export type Peaks = Uint8Array;
+ 
++export interface Loudness {
++	integrated_lufs: number;
++	true_peak_dbfs: number;
++}
++
+ export type SavePlaylistInput = {
+ 	tracks: string[];
+ };
 diff --git a/src/api/endpoints.ts b/src/api/endpoints.ts
-index f3d647e..704eda0 100644
+index f3d647e..a35d72c 100644
 --- a/src/api/endpoints.ts
 +++ b/src/api/endpoints.ts
-@@ -308,6 +308,10 @@ export function makeAudioURL(path: string) {
+@@ -11,6 +11,7 @@ import {
+ 	GenreHeader,
+ 	IndexStatus,
+ 	InitialSetup,
++	Loudness,
+ 	MountDir,
+ 	NewSettings,
+ 	NewUser,
+@@ -304,10 +305,19 @@ export async function get_peaks(path: string): Promise<Peaks> {
+ 	return await response.arrayBuffer().then((buffer) => new Uint8Array(buffer));
+ }
+ 
++export async function get_loudness(path: string): Promise<Loudness> {
++	const response = await request(`/loudness/${encodeURIComponent(path)}`, { method: "GET" });
++	return await response.json();
++}
++
+ export function makeAudioURL(path: string) {
  	return "api/audio/" + encodeURIComponent(path) + "?auth_token=" + getAuthToken();
  }
  
@@ -1585,10 +1614,10 @@ index 0000000..1efcd4d
 +});
 +</script>
 diff --git a/src/components/playback/Player.vue b/src/components/playback/Player.vue
-index 40fd501..4c39266 100644
+index 40fd501..64e848c 100644
 --- a/src/components/playback/Player.vue
 +++ b/src/components/playback/Player.vue
-@@ -1,33 +1,57 @@
+@@ -1,33 +1,60 @@
  <template>
  	<div data-pw="player"
 -		class="relative flex flex-col gap-y-8 justify-center items-stretch min-h-0 lg:flex-row lg:items-center p-4 lg:px-8 bg-ls-0 dark:bg-ds-900 whitespace-nowrap">
@@ -1628,13 +1657,16 @@ index 40fd501..4c39266 100644
  import PlayerAlbum from "@/components/playback/PlayerAlbum.vue";
  import PlayerControls from "@/components/playback/PlayerControls.vue";
  import PlayerSong from "@/components/playback/PlayerSong.vue";
++import { useLoudnessGain } from "@/loudness";
  import notify from "@/notify";
  import { usePlaybackStore } from "@/stores/playback";
 -import { useTimeoutPoll } from "@vueuse/core";
++import { usePreferencesStore } from "@/stores/preferences";
 +import { useMediaQuery, useTimeoutPoll } from "@vueuse/core";
  import { formatSong } from "@/format";
  
  const playback = usePlaybackStore();
++const preferences = usePreferencesStore();
  
 -const isMiniPlayer = useMediaQuery("(width < 64rem)");
 +// No room for artwork, for example on a phone held sideways
@@ -1652,6 +1684,24 @@ index 40fd501..4c39266 100644
  
  const secondsPlayed = ref(0);
  const duration = ref(1);
+@@ -63,9 +90,15 @@ const trackProgress = computed(() => {
+ 
+ watch(audioURL, playFromStart);
+ 
+-watch([volume, htmlAudio], () => {
++const loudnessGain = useLoudnessGain(
++	computed(() => playback.currentTrack?.path),
++	computed(() => playback.upcomingTrack?.path),
++	computed(() => preferences.normalizeVolume),
++);
++
++watch([volume, loudnessGain, htmlAudio], () => {
+ 	if (htmlAudio.value) {
+-		htmlAudio.value.volume = Math.pow(volume.value, 3);
++		htmlAudio.value.volume = Math.min(1, Math.pow(volume.value, 3) * loudnessGain.value);
+ 	}
+ });
+ 
 diff --git a/src/components/playback/PlayerAlbum.vue b/src/components/playback/PlayerAlbum.vue
 index 8fe88f5..b33697c 100644
 --- a/src/components/playback/PlayerAlbum.vue
@@ -1912,11 +1962,20 @@ index be31483..c8dd3ef 100644
              <div class="flex items-center gap-2">
                  <div class="relative rounded-full p-1.5" :class="dotColor">
 diff --git a/src/components/settings/Preferences.vue b/src/components/settings/Preferences.vue
-index 75b4abd..467fd4d 100644
+index 75b4abd..e402300 100644
 --- a/src/components/settings/Preferences.vue
 +++ b/src/components/settings/Preferences.vue
-@@ -3,13 +3,13 @@
+@@ -1,15 +1,22 @@
+ <template>
+ 	<div class="grow overflow-y-auto -mx-4 px-4">
  		<Section class="flex flex-col gap-8">
++			<div class="flex flex-col gap-2">
++				<Toggle v-model="preferences.normalizeVolume" label="Play all songs at a similar volume"
++					data-pw="normalize-volume" />
++				<span class="italic text-xs text-ls-500 dark:text-ds-400">
++					Turns down loud songs. Music is quieter overall.
++				</span>
++			</div>
  			<Select v-model="theme" label="Theme" :options="themeOptions" data-pw="theme" class="w-48" />
  			<Slider v-model="preferences.accentBaseHue" label="Accent Hue" size="lg" :min="0" :max="360"
 -				data-pw="accent-hue" class="w-80">
@@ -1931,6 +1990,14 @@ index 75b4abd..467fd4d 100644
  				<template #fill>
  					<div class="absolute h-full w-full rounded-full" :style="chromaScale" />
  				</template>
+@@ -45,6 +52,7 @@ import Button from "@/components/basic/Button.vue";
+ import Select, { SelectOption } from "@/components/basic/Select.vue";
+ import Section from "@/components/basic/Section.vue";
+ import Slider from "@/components/basic/Slider.vue";
++import Toggle from "@/components/basic/Toggle.vue";
+ import { usePreferencesStore } from "@/stores/preferences";
+ import { computeAccentRamp, getThemeName, Theme } from "@/theming";
+ 
 diff --git a/src/components/settings/User.vue b/src/components/settings/User.vue
 index 8904a05..ac745d4 100644
 --- a/src/components/settings/User.vue
@@ -2046,6 +2113,83 @@ index 0000000..d1d31c5
 +
 +	return { end };
 +}
+diff --git a/src/loudness.ts b/src/loudness.ts
+new file mode 100644
+index 0000000..4df8a40
+--- /dev/null
++++ b/src/loudness.ts
+@@ -0,0 +1,71 @@
++import { computed, Ref, shallowReactive, watch } from "vue";
++
++import { Loudness } from "@/api/dto";
++import { get_loudness } from "@/api/endpoints";
++
++// Volume can only be lowered, unless the user has already turned it down. The target is low
++// enough that few songs would need to be made louder. This does not use the Web Audio API,
++// which can boost sounds but stops playing in the background on some phones.
++const TARGET_LUFS = -20;
++
++// Used until a song has been measured, so that it does not start much louder than others
++const TYPICAL_GAIN_DB = -10;
++
++const SILENCE_LUFS = -70;
++
++const measurements = shallowReactive(new Map<string, Loudness>());
++const pending = new Set<string>();
++const support = shallowReactive({ available: true });
++
++async function load(path: string) {
++	if (!support.available || measurements.has(path) || pending.has(path)) {
++		return;
++	}
++	pending.add(path);
++	try {
++		measurements.set(path, await get_loudness(path));
++	} catch (e) {
++		if (e instanceof Response && e.status == 501) {
++			support.available = false;
++		}
++	} finally {
++		pending.delete(path);
++	}
++}
++
++export function computeGainDecibels(loudness: Loudness): number {
++	if (loudness.integrated_lufs <= SILENCE_LUFS) {
++		return 0;
++	}
++	// Songs are never boosted to the point of clipping
++	return Math.min(TARGET_LUFS - loudness.integrated_lufs, Math.max(0, -loudness.true_peak_dbfs));
++}
++
++/** Returns the factor to apply to the volume to play a song as loud as others. */
++export function useLoudnessGain(
++	path: Ref<string | undefined>,
++	upcomingPath: Ref<string | undefined>,
++	enabled: Ref<boolean>
++) {
++	watch([path, upcomingPath, enabled], async () => {
++		if (!enabled.value) {
++			return;
++		}
++		if (path.value) {
++			await load(path.value);
++		}
++		// Known in advance, so that the volume is right from the first note
++		if (upcomingPath.value) {
++			await load(upcomingPath.value);
++		}
++	}, { immediate: true });
++
++	return computed(() => {
++		if (!enabled.value || !support.available || !path.value) {
++			return 1;
++		}
++		const loudness = measurements.get(path.value);
++		const decibels = loudness ? computeGainDecibels(loudness) : TYPICAL_GAIN_DB;
++		return Math.pow(10, decibels / 20);
++	});
++}
 diff --git a/src/mobile.ts b/src/mobile.ts
 new file mode 100644
 index 0000000..8ee316c
@@ -2153,10 +2297,19 @@ index e3f279a..5f8428c 100644
  
  	next();
 diff --git a/src/stores/playback.ts b/src/stores/playback.ts
-index 1329754..713f04f 100644
+index 1329754..fd3bb45 100644
 --- a/src/stores/playback.ts
 +++ b/src/stores/playback.ts
-@@ -177,6 +177,16 @@ export const usePlaybackStore = defineStore("playback", () => {
+@@ -34,6 +34,8 @@ export const usePlaybackStore = defineStore("playback", () => {
+ 	});
+ 	const playbackOrder: Ref<PlaybackOrder> = ref("default");
+ 	const volume = ref(1);
++	// Not known in advance when playing in random order
++	const upcomingTrack = computed(() => playbackOrder.value == "random" ? null : advance(1));
+ 	const elapsedSeconds = ref(0);
+ 	const duration = ref(0);
+ 
+@@ -177,6 +179,16 @@ export const usePlaybackStore = defineStore("playback", () => {
  		savePlaylist();
  	}
  
@@ -2173,7 +2326,15 @@ index 1329754..713f04f 100644
  	function reset() {
  		name.value = "";
  		playbackOrder.value = "default";
-@@ -263,6 +273,7 @@ export const usePlaybackStore = defineStore("playback", () => {
+@@ -256,6 +268,7 @@ export const usePlaybackStore = defineStore("playback", () => {
+ 		name,
+ 		playbackOrder,
+ 		playlist,
++		upcomingTrack,
+ 		volume,
+ 
+ 		clear,
+@@ -263,6 +276,7 @@ export const usePlaybackStore = defineStore("playback", () => {
  		hasNext,
  		next,
  		play,
@@ -2181,6 +2342,28 @@ index 1329754..713f04f 100644
  		previous,
  		queueTracks,
  		removeTracks,
+diff --git a/src/stores/preferences.ts b/src/stores/preferences.ts
+index 8e15c29..a23d3ea 100644
+--- a/src/stores/preferences.ts
++++ b/src/stores/preferences.ts
+@@ -15,6 +15,8 @@ export const usePreferencesStore = defineStore("preferences", () => {
+ 	const theme = useUserStorage("theme", getDefaultTheme());
+ 	const polarity = computed(() => getThemePolarity(theme.value));
+ 
++	const normalizeVolume = useUserStorage("normalizeVolume", true);
++
+ 	const artistDisplayMode: WritableComputedRef<ArtistDisplayMode> = useUserStorage("artistDisplayMode", "grid");
+ 	const artistListMode: WritableComputedRef<ArtistListMode> = useUserStorage("artistListMode", "fixed");
+ 	const playlistDisplayMode: WritableComputedRef<SongListDisplayMode> = useUserStorage("playlistDisplayMode", "tall");
+@@ -41,6 +43,8 @@ export const usePreferencesStore = defineStore("preferences", () => {
+ 		polarity,
+ 		theme,
+ 
++		normalizeVolume,
++
+ 		artistDisplayMode,
+ 		artistListMode,
+ 		playlistDisplayMode,
 diff --git a/tailwind.config.js b/tailwind.config.js
 index c314d08..aa69d54 100644
 --- a/tailwind.config.js

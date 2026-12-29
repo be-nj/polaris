@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::app::{config, index, peaks, playlist, scanner, thumbnail, transcode};
+use crate::app::{config, index, loudness, peaks, playlist, scanner, thumbnail, transcode};
 use std::{collections::HashMap, convert::From, path::PathBuf, time::UNIX_EPOCH};
 
 #[derive(PartialEq, Eq, Debug, Serialize, Deserialize, ToSchema)]
@@ -155,6 +155,25 @@ impl Into<Option<u32>> for ThumbnailSize {
 			Self::Small => Some(400),
 			Self::Large => Some(1200),
 			Self::Native => None,
+		}
+	}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Loudness {
+	/// Integrated loudness of the whole song (EBU R 128), in LUFS. Silent songs are at -70.
+	#[schema(examples(-9.2))]
+	pub integrated_lufs: f32,
+	/// Highest level reached by the song (true peak), in dBFS. This can be above zero.
+	#[schema(examples(-0.5))]
+	pub true_peak_dbfs: f32,
+}
+
+impl From<loudness::Loudness> for Loudness {
+	fn from(l: loudness::Loudness) -> Self {
+		Self {
+			integrated_lufs: l.integrated_lufs,
+			true_peak_dbfs: l.true_peak_dbfs,
 		}
 	}
 }

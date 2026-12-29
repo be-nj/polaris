@@ -190,6 +190,50 @@ async fn peaks_bad_path_returns_not_found() {
 }
 
 #[tokio::test]
+async fn loudness_requires_auth() {
+	let mut service = ServiceType::new(&test_name!()).await;
+
+	let path: PathBuf = [TEST_MOUNT_NAME, "Khemmis", "Hunted", "02 - Candlelight.mp3"]
+		.iter()
+		.collect();
+
+	let request = protocol::loudness(&path);
+	let response = service.fetch(&request).await;
+	assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn loudness_golden_path() {
+	let Some(mut service) = make_transcoding_service(&test_name!()).await else {
+		return;
+	};
+
+	let path: PathBuf = [TEST_MOUNT_NAME, "Khemmis", "Hunted", "02 - Candlelight.mp3"]
+		.iter()
+		.collect();
+
+	let request = protocol::loudness(&path);
+	let response = service.fetch_json::<_, dto::Loudness>(&request).await;
+	assert_eq!(response.status(), StatusCode::OK);
+	let loudness = response.body();
+	assert!((-70.0..0.0).contains(&loudness.integrated_lufs));
+	assert!(loudness.true_peak_dbfs >= loudness.integrated_lufs);
+}
+
+#[tokio::test]
+async fn loudness_bad_path_returns_not_found() {
+	let mut service = ServiceType::new(&test_name!()).await;
+	service.complete_initial_setup().await;
+	service.login().await;
+
+	let path: PathBuf = ["not_my_collection"].iter().collect();
+
+	let request = protocol::loudness(&path);
+	let response = service.fetch(&request).await;
+	assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn thumbnail_requires_auth() {
 	let mut service = ServiceType::new(&test_name!()).await;
 

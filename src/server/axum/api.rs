@@ -17,8 +17,8 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
 	app::{
-		artist_image, auth, config, ddns, index, peaks, playlist, scanner, thumbnail, transcode,
-		App,
+		artist_image, auth, config, ddns, index, loudness, peaks, playlist, scanner, thumbnail,
+		transcode, App,
 	},
 	server::{
 		dto, error::APIError, APIMajorVersion, API_ARRAY_SEPARATOR, API_MAJOR_VERSION,
@@ -76,6 +76,7 @@ pub fn router() -> OpenApiRouter<App> {
 		// Media
 		.routes(routes!(get_songs))
 		.routes(routes!(get_peaks))
+		.routes(routes!(get_loudness))
 		.routes(routes!(get_thumbnail))
 		// Layers
 		.layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
@@ -1241,6 +1242,32 @@ async fn get_peaks(
 	let audio_path = config_manager.resolve_virtual_path(&path).await?;
 	let peaks = peaks_manager.get_peaks(&audio_path).await?;
 	Ok(peaks.interleaved)
+}
+
+#[utoipa::path(
+	get,
+	path = "/loudness/{*path}",
+	tag = "Media",
+	description = "Returns how loud the specified song is, which clients can use to play all songs at a similar volume.\n\nSongs are measured in the background after the collection has been scanned. When this has not happened yet for this song, it is measured first, which can take a few seconds. Requires FFmpeg on the server.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	params(("path", allow_reserved, example = "my_music/beethoven/moonlight_sonata.mp3")),
+	responses(
+		(status = 200, body = dto::Loudness),
+		(status = 501, description = "FFmpeg is not available on this server"),
+	)
+)]
+async fn get_loudness(
+	_auth: Auth,
+	State(config_manager): State<config::Manager>,
+	State(loudness_manager): State<loudness::Manager>,
+	Path(path): Path<PathBuf>,
+) -> Result<Json<dto::Loudness>, APIError> {
+	let audio_path = config_manager.resolve_virtual_path(&path).await?;
+	let loudness = loudness_manager.get_loudness(&audio_path).await?;
+	Ok(Json(loudness.into()))
 }
 
 #[utoipa::path(
