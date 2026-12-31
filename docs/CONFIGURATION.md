@@ -30,6 +30,9 @@ fetch_artist_images = true
 scan_exclude_pattern = "^(\\.|@eaDir$)"
 # Maximum disk space (in megabytes) used to keep transcoded songs around. Defaults to 1024.
 transcode_cache_size_mb = 2048
+# Address of a server which speaks the ListenBrainz protocol, to which users can have the songs they play reported.
+# See the documentation on scrobbling.
+listenbrainz_url = "https://listenbrainz.example.com"
 # A URL Polaris will regularly make requests to in order to update Dynamic DNS
 ddns_update_url = "https://example.com?token=foobar"
 

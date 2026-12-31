@@ -12,6 +12,7 @@
 - Added pictures of artists, read from an image (`artist.jpg` or `folder.jpg` by default, see the new `artist_art_pattern` setting) in the directory holding the albums of an artist. Artists returned by the API have a new `artwork` field, and artists of the Subsonic API have a `coverArt`. See the [documentation](docs/CONFIGURATION.md#pictures-of-artists).
 - Artists without a picture in the collection can get one looked up online, in the Deezer catalog, when the new `fetch_artist_images` setting is enabled. This sends the names of these artists to Deezer. The new `/artist/{name}/thumbnail` endpoint serves the picture of an artist wherever it comes from, and so does the `coverArt` of artists of the Subsonic API. The web client in the Docker image now also shows pictures in its lists of artists.
 - Polaris now measures how loud songs are, using FFmpeg when it is installed. This happens in the background after each scan. The new `/loudness` endpoint lets clients play all songs at a similar volume. See the [documentation](docs/LOUDNESS.md).
+- Polaris can now report the songs each user plays to a server which speaks the ListenBrainz protocol, set with the new `listenbrainz_url` setting. Users opt in with their own key. Listens are kept until that server has accepted them. The `scrobble` endpoint of the Subsonic API does the same instead of ignoring requests. See the [documentation](docs/SCROBBLING.md).
 - Album art embedded in `ogg` (Vorbis) and `opus` files is now supported.
 - ⚠️ The default `album_art_pattern` now also recognizes images named `cover`, `front` or `album`, in addition to `folder`. It no longer matches file names which merely contain `Folder.jpg` (eg. `MyFolder.jpg`). When several images match, the first one in alphabetical order is used, instead of an arbitrary one.
 - Songs in a directory holding one disc of an album (eg. `CD1` or `Disc 2`) now use the album art found in the directory above when they have none of their own.
@@ -35,6 +36,7 @@
 - On phones, songs in the queue can be reordered by dragging the handle at the end of their row, and the playback position and volume can be changed by dragging. Deleting a playlist or a user asks for confirmation.
 - On phones held sideways, the navigation bar moves to the left edge and page headers get smaller, which leaves room for the content of pages.
 - Songs now play at a similar volume: loud songs are turned down, so that music is quieter overall but no longer jumps in volume from one song to the next. This can be turned off in the preferences. It has no effect on iPhones and iPads. See the [documentation](docs/LOUDNESS.md).
+- Songs you play can be added to your listening history on another server, once you have entered your key for it in the preferences. See the [documentation](docs/SCROBBLING.md).
 - Menus no longer extend past the edges of the window.
 
 ### General

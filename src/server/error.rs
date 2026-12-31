@@ -97,6 +97,12 @@ pub enum APIError {
 	OidcAccountNotLinked,
 	#[error("Single sign-on is not set up correctly on this server: `public_url` must be set in its configuration")]
 	OidcPublicUrlMissing,
+	#[error("This server is not set up to report what you listen to")]
+	ListenbrainzNotConfigured,
+	#[error("This key is not valid")]
+	ListenbrainzTokenRejected,
+	#[error("The server which keeps track of what you listen to could not be reached")]
+	ListenbrainzUnreachable,
 	#[error("Audio transcoding is not available on this server")]
 	TranscodingUnavailable,
 	#[error("Could not transcode audio file: {0}")]
@@ -178,6 +184,11 @@ impl From<app::Error> for APIError {
 			app::Error::DDNSUpdateURLInvalid => APIError::InvalidDDNSURL,
 			app::Error::IndexAlbumArtPatternInvalid => APIError::InvalidAlbumArtPattern,
 			app::Error::ScanExcludePatternInvalid => APIError::InvalidScanExcludePattern,
+
+			app::Error::ListenbrainzUrlInvalid => APIError::Internal,
+			app::Error::ListenbrainzNotConfigured => APIError::ListenbrainzNotConfigured,
+			app::Error::ListenbrainzTokenRejected => APIError::ListenbrainzTokenRejected,
+			app::Error::ListenbrainzUnreachable(_) => APIError::ListenbrainzUnreachable,
 
 			app::Error::ConfigDeserialization(_) => APIError::Internal,
 			app::Error::ConfigSerialization(_) => APIError::Internal,

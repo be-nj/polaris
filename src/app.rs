@@ -19,6 +19,7 @@ pub mod oidc;
 pub mod peaks;
 pub mod playlist;
 pub mod scanner;
+pub mod scrobble;
 pub mod thumbnail;
 pub mod transcode;
 
@@ -122,6 +123,15 @@ pub enum Error {
 	#[error("Single sign-on requires `public_url` to be set in the configuration file")]
 	OidcPublicUrlMissing,
 
+	#[error("The address of the ListenBrainz server is invalid")]
+	ListenbrainzUrlInvalid,
+	#[error("No ListenBrainz server is configured")]
+	ListenbrainzNotConfigured,
+	#[error("The ListenBrainz server does not know this key")]
+	ListenbrainzTokenRejected,
+	#[error("Could not communicate with the ListenBrainz server: {0}")]
+	ListenbrainzUnreachable(String),
+
 	#[error("Could not deserialize configuration: `{0}`")]
 	ConfigDeserialization(toml::de::Error),
 	#[error("Could not serialize configuration: `{0}`")]
@@ -204,6 +214,7 @@ pub struct App {
 	pub loudness_manager: loudness::Manager,
 	pub peaks_manager: peaks::Manager,
 	pub playlist_manager: playlist::Manager,
+	pub scrobble_manager: scrobble::Manager,
 	pub thumbnail_manager: thumbnail::Manager,
 	pub transcode_manager: transcode::Manager,
 	pub artist_image_manager: artist_image::Manager,
@@ -234,8 +245,14 @@ impl App {
 		let index_manager = index::Manager::new(&paths.data_dir_path).await?;
 		let scanner = scanner::Scanner::new(index_manager.clone(), config_manager.clone()).await?;
 		let peaks_manager = peaks::Manager::new(peaks_dir_path);
-		let playlist_manager =
-			playlist::Manager::new(config_manager.clone(), index_manager.clone(), ndb_manager);
+		let playlist_manager = playlist::Manager::new(
+			config_manager.clone(),
+			index_manager.clone(),
+			ndb_manager.clone(),
+		);
+		let scrobble_manager =
+			scrobble::Manager::new(config_manager.clone(), index_manager.clone(), ndb_manager);
+		scrobble_manager.deliver_in_background();
 		let thumbnail_manager = thumbnail::Manager::new(thumbnails_dir_path);
 
 		let ffmpeg_path = std::env::var_os("POLARIS_FFMPEG_PATH")
@@ -275,6 +292,7 @@ impl App {
 			loudness_manager,
 			peaks_manager,
 			playlist_manager,
+			scrobble_manager,
 			thumbnail_manager,
 			transcode_manager,
 			artist_image_manager,

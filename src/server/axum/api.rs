@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use axum::{
 	extract::{multipart::MultipartError, DefaultBodyLimit, Multipart, Path, Query, State},
@@ -17,8 +18,8 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
 	app::{
-		artist_image, auth, config, ddns, index, loudness, peaks, playlist, scanner, thumbnail,
-		transcode, App,
+		artist_image, auth, config, ddns, index, loudness, peaks, playlist, scanner, scrobble,
+		thumbnail, transcode, App,
 	},
 	server::{
 		dto, error::APIError, APIMajorVersion, API_ARRAY_SEPARATOR, API_MAJOR_VERSION,
@@ -78,6 +79,10 @@ pub fn router() -> OpenApiRouter<App> {
 		.routes(routes!(get_peaks))
 		.routes(routes!(get_loudness))
 		.routes(routes!(get_thumbnail))
+		// Scrobbling
+		.routes(routes!(get_scrobbling, put_scrobbling, delete_scrobbling))
+		.routes(routes!(put_now_playing))
+		.routes(routes!(post_listens))
 		// Layers
 		.layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
 		.layer(DefaultBodyLimit::max(10 * 1024 * 1024)) // 10MB
@@ -1313,4 +1318,121 @@ async fn get_thumbnail(
 
 	let range = range.map(|TypedHeader(r)| r);
 	Ok(Ranged::new(range, body))
+}
+
+#[utoipa::path(
+	get,
+	path = "/scrobbling",
+	tag = "Scrobbling",
+	description = "Returns whether what the current user listens to is reported to a ListenBrainz server.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	responses(
+		(status = 200, body = dto::Scrobbling),
+	),
+)]
+async fn get_scrobbling(
+	auth: Auth,
+	State(scrobble_manager): State<scrobble::Manager>,
+) -> Result<Json<dto::Scrobbling>, APIError> {
+	let status = scrobble_manager.get_status(auth.get_username()).await?;
+	Ok(Json(status.into()))
+}
+
+#[utoipa::path(
+	put,
+	path = "/scrobbling",
+	tag = "Scrobbling",
+	description = "Starts reporting what the current user listens to, with a key they got from the ListenBrainz server.\n\nThe key is verified first. It cannot be read back.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	request_body = dto::ScrobblingKey,
+	responses(
+		(status = 200),
+		(status = 400, description = "The key is not valid"),
+		(status = 501, description = "No ListenBrainz server is configured"),
+		(status = 502, description = "The ListenBrainz server could not be reached"),
+	),
+)]
+async fn put_scrobbling(
+	auth: Auth,
+	State(scrobble_manager): State<scrobble::Manager>,
+	Json(input): Json<dto::ScrobblingKey>,
+) -> Result<(), APIError> {
+	scrobble_manager
+		.connect(auth.get_username(), &input.key)
+		.await?;
+	Ok(())
+}
+
+#[utoipa::path(
+	delete,
+	path = "/scrobbling",
+	tag = "Scrobbling",
+	description = "Stops reporting what the current user listens to. The key and the listens which were not reported yet are deleted.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+)]
+async fn delete_scrobbling(
+	auth: Auth,
+	State(scrobble_manager): State<scrobble::Manager>,
+) -> Result<(), APIError> {
+	scrobble_manager.disconnect(auth.get_username()).await?;
+	Ok(())
+}
+
+#[utoipa::path(
+	put,
+	path = "/now_playing",
+	tag = "Scrobbling",
+	description = "Reports the song the current user has started or resumed. Does nothing unless they have set up scrobbling.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	request_body = dto::NowPlaying,
+	responses(
+		(status = 200),
+		(status = 404),
+	),
+)]
+async fn put_now_playing(
+	auth: Auth,
+	State(scrobble_manager): State<scrobble::Manager>,
+	Json(input): Json<dto::NowPlaying>,
+) -> Result<(), APIError> {
+	let position = input.position.map(|s| Duration::from_secs(s.into()));
+	scrobble_manager
+		.report_playing(auth.get_username(), input.path, position)
+		.await?;
+	Ok(())
+}
+
+#[utoipa::path(
+	post,
+	path = "/listens",
+	tag = "Scrobbling",
+	description = "Reports songs the current user has listened to. Does nothing unless they have set up scrobbling.\n\nClients decide what counts: by convention, songs played for half their duration or for 4 minutes, whichever comes first. The server keeps listens until they could be passed on. Reporting the same listen again is harmless. Songs which are not in the collection are ignored.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	request_body = Vec<dto::Listen>,
+)]
+async fn post_listens(
+	auth: Auth,
+	State(scrobble_manager): State<scrobble::Manager>,
+	Json(listens): Json<Vec<dto::Listen>>,
+) -> Result<(), APIError> {
+	let listens = listens.into_iter().map(|l| l.into()).collect();
+	scrobble_manager
+		.report_listens(auth.get_username(), listens)
+		.await?;
+	Ok(())
 }

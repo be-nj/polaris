@@ -6,11 +6,12 @@ use std::{
 
 use native_db::{Database, Models};
 
-use crate::app::{playlist, Error};
+use crate::app::{playlist, scrobble, Error};
 
 static MODELS: LazyLock<Models> = LazyLock::new(|| {
 	let mut models = Models::new();
 	models.define::<playlist::v1::PlaylistModel>().unwrap();
+	models.define::<scrobble::v1::ListenModel>().unwrap();
 	models
 });
 

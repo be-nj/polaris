@@ -1,5 +1,5 @@
 diff --git a/src/api/dto.ts b/src/api/dto.ts
-index 33d3683..ed3ac46 100644
+index 33d3683..11658d4 100644
 --- a/src/api/dto.ts
 +++ b/src/api/dto.ts
 @@ -65,6 +65,7 @@ export interface Genre extends GenreHeader {
@@ -10,7 +10,7 @@ index 33d3683..ed3ac46 100644
  	num_albums_as_performer: number;
  	num_albums_as_additional_performer: number;
  	num_albums_as_composer: number;
-@@ -127,6 +128,11 @@ export interface Song {
+@@ -127,6 +128,23 @@ export interface Song {
  
  export type Peaks = Uint8Array;
  
@@ -19,28 +19,83 @@ index 33d3683..ed3ac46 100644
 +	true_peak_dbfs: number;
 +}
 +
++export interface Scrobbling {
++	server: string | null;
++	is_connected: boolean;
++	is_rejected: boolean;
++	num_pending: number;
++}
++
++export interface Listen {
++	path: string;
++	listened_at: number;
++}
++
  export type SavePlaylistInput = {
  	tracks: string[];
  };
 diff --git a/src/api/endpoints.ts b/src/api/endpoints.ts
-index f3d647e..a35d72c 100644
+index f3d647e..ce47776 100644
 --- a/src/api/endpoints.ts
 +++ b/src/api/endpoints.ts
-@@ -11,6 +11,7 @@ import {
+@@ -11,6 +11,8 @@ import {
  	GenreHeader,
  	IndexStatus,
  	InitialSetup,
++	Listen,
 +	Loudness,
  	MountDir,
  	NewSettings,
  	NewUser,
-@@ -304,10 +305,19 @@ export async function get_peaks(path: string): Promise<Peaks> {
+@@ -18,6 +20,7 @@ import {
+ 	Playlist,
+ 	PlaylistHeader,
+ 	SavePlaylistInput,
++	Scrobbling,
+ 	Settings,
+ 	Song,
+ 	SongList,
+@@ -304,10 +307,53 @@ export async function get_peaks(path: string): Promise<Peaks> {
  	return await response.arrayBuffer().then((buffer) => new Uint8Array(buffer));
  }
  
 +export async function get_loudness(path: string): Promise<Loudness> {
 +	const response = await request(`/loudness/${encodeURIComponent(path)}`, { method: "GET" });
 +	return await response.json();
++}
++
++// Scrobbling
++
++export async function getScrobbling(): Promise<Scrobbling> {
++	return (await request("/scrobbling")).json();
++}
++
++export async function connectScrobbling(key: string): Promise<void> {
++	await request("/scrobbling", {
++		method: "PUT",
++		body: JSON.stringify({ key }),
++		headers: { "Content-Type": "application/json" },
++	});
++}
++
++export async function disconnectScrobbling(): Promise<void> {
++	await request("/scrobbling", { method: "DELETE" });
++}
++
++export async function putNowPlaying(path: string, position: number): Promise<void> {
++	await request("/now_playing", {
++		method: "PUT",
++		body: JSON.stringify({ path, position }),
++		headers: { "Content-Type": "application/json" },
++	});
++}
++
++export async function postListens(listens: Listen[]): Promise<void> {
++	await request("/listens", {
++		method: "POST",
++		body: JSON.stringify(listens),
++		headers: { "Content-Type": "application/json" },
++	});
 +}
 +
  export function makeAudioURL(path: string) {
@@ -1614,10 +1669,10 @@ index 0000000..1efcd4d
 +});
 +</script>
 diff --git a/src/components/playback/Player.vue b/src/components/playback/Player.vue
-index 40fd501..64e848c 100644
+index 40fd501..e26e564 100644
 --- a/src/components/playback/Player.vue
 +++ b/src/components/playback/Player.vue
-@@ -1,33 +1,60 @@
+@@ -1,33 +1,61 @@
  <template>
  	<div data-pw="player"
 -		class="relative flex flex-col gap-y-8 justify-center items-stretch min-h-0 lg:flex-row lg:items-center p-4 lg:px-8 bg-ls-0 dark:bg-ds-900 whitespace-nowrap">
@@ -1659,6 +1714,7 @@ index 40fd501..64e848c 100644
  import PlayerSong from "@/components/playback/PlayerSong.vue";
 +import { useLoudnessGain } from "@/loudness";
  import notify from "@/notify";
++import { useScrobbling } from "@/scrobbling";
  import { usePlaybackStore } from "@/stores/playback";
 -import { useTimeoutPoll } from "@vueuse/core";
 +import { usePreferencesStore } from "@/stores/preferences";
@@ -1684,7 +1740,7 @@ index 40fd501..64e848c 100644
  
  const secondsPlayed = ref(0);
  const duration = ref(1);
-@@ -63,9 +90,15 @@ const trackProgress = computed(() => {
+@@ -63,9 +91,21 @@ const trackProgress = computed(() => {
  
  watch(audioURL, playFromStart);
  
@@ -1695,6 +1751,12 @@ index 40fd501..64e848c 100644
 +	computed(() => preferences.normalizeVolume),
 +);
 +
++const scrobbling = useScrobbling(
++	htmlAudio,
++	computed(() => playback.currentTrack?.path),
++	computed(() => playback.currentSong?.duration),
++);
++
 +watch([volume, loudnessGain, htmlAudio], () => {
  	if (htmlAudio.value) {
 -		htmlAudio.value.volume = Math.pow(volume.value, 3);
@@ -1702,6 +1764,49 @@ index 40fd501..64e848c 100644
  	}
  });
  
+@@ -81,6 +121,7 @@ onMounted(() => {
+ });
+ 
+ function playFromStart() {
++	scrobbling.finish();
+ 	nextTick(async () => {
+ 		if (!htmlAudio.value) {
+ 			return;
+@@ -140,22 +181,26 @@ function seekTo(seconds: number) {
+ }
+ 
+ function onEnded(event: Event) {
++	scrobbling.finish();
+ 	paused.value = true;
+ 	buffering.value = false;
+ 	skipNext();
+ }
+ 
+ function onPaused(event: Event) {
++	scrobbling.pause();
+ 	buffering.value = false;
+ 	paused.value = true;
+ }
+ 
+ function onPlaying(event: Event) {
++	scrobbling.update();
+ 	paused.value = false;
+ 	buffering.value = false;
+ }
+ 
+ function onWaiting(event: Event) {
++	scrobbling.pause();
+ 	paused.value = false;
+ 	buffering.value = true;
+ }
+@@ -164,6 +209,7 @@ function onTimeUpdate(event: Event) {
+ 	if (!htmlAudio.value) {
+ 		return;
+ 	}
++	scrobbling.update();
+ 	playback.setDuration(htmlAudio.value.duration || 1);
+ 	playback.setElapsedSeconds(htmlAudio.value.currentTime);
+ }
 diff --git a/src/components/playback/PlayerAlbum.vue b/src/components/playback/PlayerAlbum.vue
 index 8fe88f5..b33697c 100644
 --- a/src/components/playback/PlayerAlbum.vue
@@ -1962,7 +2067,7 @@ index be31483..c8dd3ef 100644
              <div class="flex items-center gap-2">
                  <div class="relative rounded-full p-1.5" :class="dotColor">
 diff --git a/src/components/settings/Preferences.vue b/src/components/settings/Preferences.vue
-index 75b4abd..e402300 100644
+index 75b4abd..ac58054 100644
 --- a/src/components/settings/Preferences.vue
 +++ b/src/components/settings/Preferences.vue
 @@ -1,15 +1,22 @@
@@ -1990,14 +2095,110 @@ index 75b4abd..e402300 100644
  				<template #fill>
  					<div class="absolute h-full w-full rounded-full" :style="chromaScale" />
  				</template>
-@@ -45,6 +52,7 @@ import Button from "@/components/basic/Button.vue";
+@@ -34,6 +41,7 @@
+ 			<Button label="Reset to Default" icon="restore" severity="danger" size="xl" data-pw="reset-color-scheme"
+ 				class="self-end" @click="preferences.resetTheme" />
+ 		</Section>
++		<ScrobblingSettings />
+ 	</div>
+ </template>
+ 
+@@ -45,6 +53,8 @@ import Button from "@/components/basic/Button.vue";
  import Select, { SelectOption } from "@/components/basic/Select.vue";
  import Section from "@/components/basic/Section.vue";
  import Slider from "@/components/basic/Slider.vue";
 +import Toggle from "@/components/basic/Toggle.vue";
++import ScrobblingSettings from "@/components/settings/ScrobblingSettings.vue";
  import { usePreferencesStore } from "@/stores/preferences";
  import { computeAccentRamp, getThemeName, Theme } from "@/theming";
  
+diff --git a/src/components/settings/ScrobblingSettings.vue b/src/components/settings/ScrobblingSettings.vue
+new file mode 100644
+index 0000000..cbc83a8
+--- /dev/null
++++ b/src/components/settings/ScrobblingSettings.vue
+@@ -0,0 +1,81 @@
++<template>
++	<Section v-if="status?.server" class="mt-8 flex flex-col" data-pw="scrobbling">
++		<SectionTitle label="Listening history" />
++		<div v-if="status.is_connected && !status.is_rejected" class="flex flex-col gap-4 items-start">
++			<div class="flex items-start gap-2 text-sm text-ls-900 dark:text-ds-0">
++				<span class="material-icons-round text-accent-600" aria-hidden="true">check_circle</span>
++				<div class="mt-0.5">
++					<p>Songs you play are sent to {{ status.server }}.</p>
++					<p v-if="status.num_pending" class="mt-1 text-ls-500 dark:text-ds-400" data-pw="pending-listens">
++						{{ status.num_pending }} not sent yet.
++					</p>
++				</div>
++			</div>
++			<Button label="Disconnect" icon="link_off" severity="secondary" size="lg" @click="disconnect"
++				:disabled="busy" data-pw="disconnect-scrobbling" />
++		</div>
++		<form v-else @submit.prevent="connect" class="flex flex-col gap-4 items-start">
++			<ErrorMessage v-if="error || status.is_rejected">
++				{{ error || `${status.server} no longer accepts your key. Enter a new one.` }}
++			</ErrorMessage>
++			<InputText v-model="key" id="scrobbling-key" :label="`Key from ${status.server}`" icon="key" password
++				autocomplete="off" :error="!!error" class="w-80 max-w-full" />
++			<Button label="Connect" icon="link" type="submit" size="lg" :disabled="busy || !key.trim()"
++				data-pw="connect-scrobbling" />
++		</form>
++	</Section>
++</template>
++
++<script setup lang="ts">
++import { onMounted, Ref, ref } from "vue";
++
++import { Scrobbling } from "@/api/dto";
++import { connectScrobbling, disconnectScrobbling, getScrobbling } from "@/api/endpoints";
++import Button from "@/components/basic/Button.vue";
++import ErrorMessage from "@/components/basic/Error.vue";
++import InputText from "@/components/basic/InputText.vue";
++import Section from "@/components/basic/Section.vue";
++import SectionTitle from "@/components/basic/SectionTitle.vue";
++
++const status: Ref<Scrobbling | null> = ref(null);
++const key = ref("");
++const error: Ref<string | null> = ref(null);
++const busy = ref(false);
++
++async function refresh() {
++	status.value = await getScrobbling();
++}
++
++onMounted(refresh);
++
++async function connect() {
++	busy.value = true;
++	error.value = null;
++	try {
++		await connectScrobbling(key.value);
++		key.value = "";
++		await refresh();
++	} catch (e) {
++		const isInvalid = e instanceof Response && e.status == 400;
++		error.value = isInvalid
++			? "This key is not valid."
++			: `${status.value?.server} could not be reached. Try again later.`;
++	} finally {
++		busy.value = false;
++	}
++}
++
++async function disconnect() {
++	const numPending = status.value?.num_pending;
++	if (numPending && !window.confirm(`${numPending} songs were not sent yet and will be lost. Disconnect?`)) {
++		return;
++	}
++	busy.value = true;
++	try {
++		await disconnectScrobbling();
++		await refresh();
++	} finally {
++		busy.value = false;
++	}
++}
++</script>
 diff --git a/src/components/settings/User.vue b/src/components/settings/User.vue
 index 8904a05..ac745d4 100644
 --- a/src/components/settings/User.vue
@@ -2296,6 +2497,149 @@ index e3f279a..5f8428c 100644
  	}
  
  	next();
+diff --git a/src/scrobbling.ts b/src/scrobbling.ts
+new file mode 100644
+index 0000000..2590534
+--- /dev/null
++++ b/src/scrobbling.ts
+@@ -0,0 +1,137 @@
++import { onUnmounted, Ref } from "vue";
++
++import { Listen } from "@/api/dto";
++import { postListens, putNowPlaying } from "@/api/endpoints";
++import { loadUserValue, saveUserValue } from "@/storage";
++
++// Songs count once they have played for half their duration or this long, whichever comes
++// first. This is the convention among services which keep track of listens.
++const MAX_REQUIRED_SECONDS = 4 * 60;
++
++// Leaves time to skip through songs without reporting each of them
++const NOW_PLAYING_DELAY_MS = 1000;
++
++const STORAGE_KEY = "unsentListens";
++const MAX_UNSENT_LISTENS = 1000;
++
++let isSending = false;
++
++async function sendListens() {
++	const listens = loadUserValue<Listen[]>(STORAGE_KEY, []);
++	if (!listens.length || isSending) {
++		return;
++	}
++	isSending = true;
++	try {
++		await postListens(listens);
++	} catch (e) {
++		// Without a connection to the server, listens are kept until there is one
++		if (!(e instanceof Response) || e.status >= 500 || e.status == 401) {
++			return;
++		}
++	} finally {
++		isSending = false;
++	}
++	// More may have been added in the meantime
++	saveUserValue(STORAGE_KEY, loadUserValue<Listen[]>(STORAGE_KEY, []).slice(listens.length));
++}
++
++function saveListen(listen: Listen) {
++	const listens = loadUserValue<Listen[]>(STORAGE_KEY, []);
++	if (listens.length < MAX_UNSENT_LISTENS) {
++		saveUserValue(STORAGE_KEY, [...listens, listen]);
++	}
++	sendListens();
++}
++
++interface Playback {
++	path: string,
++	startedAt: number,
++	secondsHeard: number,
++	isCounted: boolean,
++}
++
++/**
++ * Tells the server which song is playing, and which ones were listened to. The server passes
++ * this on for users who have asked for it, and otherwise ignores it.
++ */
++export function useScrobbling(
++	audio: Readonly<Ref<HTMLAudioElement | null>>,
++	path: Ref<string | undefined>,
++	songDuration: Ref<number | undefined>,
++) {
++	let playback: Playback | null = null;
++	// When the time heard was last added up, or null while there is nothing to hear
++	let lastUpdate: number | null = null;
++	let nowPlayingTimeout: number | undefined;
++
++	function reportNowPlaying() {
++		window.clearTimeout(nowPlayingTimeout);
++		nowPlayingTimeout = window.setTimeout(() => {
++			if (playback && audio.value && !audio.value.paused) {
++				putNowPlaying(playback.path, Math.floor(audio.value.currentTime)).catch(() => { });
++			}
++		}, NOW_PLAYING_DELAY_MS);
++	}
++
++	/** Adds up time as it passes, not the position in the song, which jumps when seeking. */
++	function addTimeHeard() {
++		const now = performance.now();
++		if (playback && lastUpdate != null) {
++			playback.secondsHeard += (now - lastUpdate) / 1000;
++		}
++		lastUpdate = now;
++
++		if (!playback || playback.isCounted) {
++			return;
++		}
++		const audioDuration = audio.value?.duration;
++		const duration = songDuration.value || (Number.isFinite(audioDuration) ? audioDuration : undefined);
++		const requiredSeconds = Math.min(duration ? duration / 2 : Infinity, MAX_REQUIRED_SECONDS);
++		if (playback.secondsHeard >= requiredSeconds) {
++			playback.isCounted = true;
++			saveListen({ path: playback.path, listened_at: playback.startedAt });
++		}
++	}
++
++	/** To be called regularly while a song is playing */
++	function update() {
++		if (!path.value || !audio.value || audio.value.paused) {
++			return;
++		}
++		if (playback?.path != path.value) {
++			finish();
++			playback = {
++				path: path.value,
++				startedAt: Math.floor(Date.now() / 1000),
++				secondsHeard: 0,
++				isCounted: false,
++			};
++			sendListens();
++		}
++		if (lastUpdate == null) {
++			reportNowPlaying();
++		}
++		addTimeHeard();
++	}
++
++	function pause() {
++		if (lastUpdate != null) {
++			addTimeHeard();
++			lastUpdate = null;
++		}
++	}
++
++	/** Playing the same song after this counts as listening to it again */
++	function finish() {
++		pause();
++		playback = null;
++	}
++
++	onUnmounted(() => {
++		finish();
++		window.clearTimeout(nowPlayingTimeout);
++	});
++
++	return { finish, pause, update };
++}
 diff --git a/src/stores/playback.ts b/src/stores/playback.ts
 index 1329754..fd3bb45 100644
 --- a/src/stores/playback.ts

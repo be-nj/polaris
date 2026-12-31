@@ -14,6 +14,9 @@ pub struct User {
 	/// Identities at single sign-on providers this user signs in with
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub oidc_identities: Vec<OidcIdentity>,
+	/// Key this user got from the ListenBrainz server, to report what they listen to
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub listenbrainz_token: Option<String>,
 }
 
 /// Identifies a user at a single sign-on provider: the name of the provider in this
@@ -43,6 +46,8 @@ pub struct Config {
 	pub transcode_cache_size_mb: Option<u64>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub fetch_artist_images: Option<bool>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub listenbrainz_url: Option<String>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub mount_dirs: Vec<MountDir>,
 	#[serde(skip_serializing_if = "Option::is_none")]

@@ -44,6 +44,8 @@ pub struct Config {
 	pub scan_exclude_pattern: Option<Regex>,
 	pub transcode_cache_size_mb: Option<u64>,
 	pub fetch_artist_images: Option<bool>,
+	/// Without a trailing slash, nor the `/1` which some clients expect at the end
+	pub listenbrainz_url: Option<String>,
 	pub ddns_update_url: Option<http::Uri>,
 	pub mount_dirs: Vec<MountDir>,
 	pub users: Vec<User>,
@@ -79,6 +81,11 @@ impl TryFrom<storage::Config> for Config {
 
 		config.transcode_cache_size_mb = c.transcode_cache_size_mb;
 		config.fetch_artist_images = c.fetch_artist_images;
+
+		config.listenbrainz_url = match c.listenbrainz_url.as_deref().map(str::trim) {
+			None | Some("") => None,
+			Some(url) => Some(parse_listenbrainz_url(url)?),
+		};
 
 		config.public_url = c
 			.public_url
@@ -117,6 +124,7 @@ impl From<Config> for storage::Config {
 			scan_exclude_pattern: c.scan_exclude_pattern.map(|p| p.as_str().to_owned()),
 			transcode_cache_size_mb: c.transcode_cache_size_mb,
 			fetch_artist_images: c.fetch_artist_images,
+			listenbrainz_url: c.listenbrainz_url,
 			mount_dirs: c.mount_dirs.into_iter().map(|d| d.into()).collect(),
 			ddns_update_url: c.ddns_update_url.map(|u| u.to_string()),
 			users: c.users.into_iter().map(|u| u.into()).collect(),
@@ -124,6 +132,19 @@ impl From<Config> for storage::Config {
 			oidc_providers: c.oidc_providers.into_iter().map(|p| p.into()).collect(),
 		}
 	}
+}
+
+fn parse_listenbrainz_url(url: &str) -> Result<String, Error> {
+	let uri = url
+		.parse::<http::Uri>()
+		.map_err(|_| Error::ListenbrainzUrlInvalid)?;
+	let is_http = matches!(uri.scheme_str(), Some("http") | Some("https"));
+	if !is_http || uri.host().is_none_or(str::is_empty) || uri.query().is_some() {
+		return Err(Error::ListenbrainzUrlInvalid);
+	}
+	let url = url.trim_end_matches('/');
+	let url = url.strip_suffix("/1").unwrap_or(url);
+	Ok(url.trim_end_matches('/').to_owned())
 }
 
 #[derive(Clone)]
@@ -304,6 +325,24 @@ impl Manager {
 	pub async fn get_fetch_artist_images(&self) -> bool {
 		let config = self.config.read().await;
 		config.fetch_artist_images.unwrap_or(false)
+	}
+
+	/// Server which speaks the ListenBrainz protocol, and is told what users listen to
+	pub async fn get_listenbrainz_url(&self) -> Option<String> {
+		self.config.read().await.listenbrainz_url.clone()
+	}
+
+	pub async fn get_listenbrainz_token(&self, username: &str) -> Result<Option<String>, Error> {
+		Ok(self.get_user(username).await?.listenbrainz_token)
+	}
+
+	pub async fn set_listenbrainz_token(
+		&self,
+		username: &str,
+		token: Option<String>,
+	) -> Result<(), Error> {
+		self.mutate_fallible(|c| c.set_listenbrainz_token(username, token))
+			.await
 	}
 
 	pub async fn get_ddns_update_url(&self) -> Option<http::Uri> {
@@ -575,5 +614,23 @@ mod test {
 			.await
 			.unwrap();
 		assert!(manager.get_user("Walter").await.is_ok());
+	}
+
+	#[tokio::test]
+	async fn accepts_listenbrainz_urls() {
+		for (input, expected) in [
+			("https://example.com", "https://example.com"),
+			(" https://example.com/ ", "https://example.com"),
+			("https://example.com/1", "https://example.com"),
+			(
+				"http://10.0.0.1:4000/music/1/",
+				"http://10.0.0.1:4000/music",
+			),
+		] {
+			assert_eq!(parse_listenbrainz_url(input.trim()).unwrap(), expected);
+		}
+		for input in ["example.com", "ftp://example.com", "https://a.b?c=d", "/1"] {
+			assert!(parse_listenbrainz_url(input).is_err(), "{input}");
+		}
 	}
 }

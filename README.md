@@ -102,6 +102,7 @@ The goals of this project are:
 - 📻 [Using Subsonic clients](docs/SUBSONIC.md)
 - 🎚️ [Transcoding](docs/TRANSCODING.md)
 - 🔊 [Playing songs at a similar volume](docs/LOUDNESS.md)
+- 📈 [Scrobbling](docs/SCROBBLING.md)
 - 🔑 [Single sign-on](docs/SSO.md)
 - 👷 [Contribute to Polaris](CONTRIBUTING.md)
 - 🛟 [Maintenance Runbooks](docs/MAINTENANCE.md)

@@ -10,6 +10,7 @@ pub struct User {
 	pub initial_password: Option<String>,
 	pub hashed_password: String,
 	pub oidc_identities: Vec<storage::OidcIdentity>,
+	pub listenbrainz_token: Option<String>,
 }
 
 impl User {
@@ -34,6 +35,7 @@ impl TryFrom<storage::User> for User {
 			initial_password: user.initial_password,
 			hashed_password,
 			oidc_identities: user.oidc_identities,
+			listenbrainz_token: user.listenbrainz_token,
 		})
 	}
 }
@@ -46,6 +48,7 @@ impl From<User> for storage::User {
 			initial_password: user.initial_password,
 			hashed_password: Some(user.hashed_password),
 			oidc_identities: user.oidc_identities,
+			listenbrainz_token: user.listenbrainz_token,
 		}
 	}
 }
@@ -84,6 +87,7 @@ impl Config {
 			initial_password: None,
 			hashed_password: password_hash,
 			oidc_identities: Vec::new(),
+			listenbrainz_token: None,
 		});
 
 		Ok(())
@@ -180,6 +184,16 @@ impl Config {
 	pub fn set_password(&mut self, username: &str, password: &str) -> Result<(), Error> {
 		let user = self.get_user_mut(username).ok_or(Error::UserNotFound)?;
 		user.hashed_password = auth::hash_password(password)?;
+		Ok(())
+	}
+
+	pub fn set_listenbrainz_token(
+		&mut self,
+		username: &str,
+		token: Option<String>,
+	) -> Result<(), Error> {
+		let user = self.get_user_mut(username).ok_or(Error::UserNotFound)?;
+		user.listenbrainz_token = token;
 		Ok(())
 	}
 

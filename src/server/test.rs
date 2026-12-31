@@ -18,6 +18,7 @@ mod docs;
 mod media;
 mod oidc;
 mod playlist;
+mod scrobbling;
 mod search;
 mod settings;
 mod subsonic;

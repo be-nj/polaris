@@ -100,6 +100,12 @@ impl FromRef<App> for app::playlist::Manager {
 	}
 }
 
+impl FromRef<App> for app::scrobble::Manager {
+	fn from_ref(app: &App) -> Self {
+		app.scrobble_manager.clone()
+	}
+}
+
 impl FromRef<App> for app::oidc::Manager {
 	fn from_ref(app: &App) -> Self {
 		app.oidc_manager.clone()
