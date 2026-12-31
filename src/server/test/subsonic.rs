@@ -589,7 +589,7 @@ async fn reports_unsupported_features() {
 	let mut service = make_service(&test_name!()).await;
 	let user = (TEST_USERNAME, TEST_PASSWORD);
 
-	for endpoint in ["getStarred2", "getNowPlaying", "getPodcasts", "scrobble"] {
+	for endpoint in ["getStarred2", "getNowPlaying", "getPodcasts"] {
 		call(&mut service, endpoint, &[]).await;
 	}
 

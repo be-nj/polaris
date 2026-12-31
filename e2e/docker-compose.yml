@@ -19,6 +19,19 @@ services:
         aliases:
           - polaris.test
 
+  listenbrainz:
+    image: node:22-alpine
+    command: ["node", "/server.mjs"]
+    init: true
+    ports:
+      - "8100:8100"
+    volumes:
+      - ./listenbrainz/server.mjs:/server.mjs:ro
+    networks:
+      default:
+        aliases:
+          - listenbrainz.test
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
     command: ["start-dev", "--import-realm"]

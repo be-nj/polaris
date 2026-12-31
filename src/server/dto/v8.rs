@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::app::{config, index, loudness, peaks, playlist, scanner, thumbnail, transcode};
+use crate::app::{
+	config, index, loudness, peaks, playlist, scanner, scrobble, thumbnail, transcode,
+};
 use std::{collections::HashMap, convert::From, path::PathBuf, time::UNIX_EPOCH};
 
 #[derive(PartialEq, Eq, Debug, Serialize, Deserialize, ToSchema)]
@@ -174,6 +176,63 @@ impl From<loudness::Loudness> for Loudness {
 		Self {
 			integrated_lufs: l.integrated_lufs,
 			true_peak_dbfs: l.true_peak_dbfs,
+		}
+	}
+}
+
+/// Whether what a user listens to is reported to a ListenBrainz server
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Scrobbling {
+	/// Host name of the server listens are reported to, `null` when none is configured
+	#[schema(examples("listenbrainz.example.com"))]
+	pub server: Option<String>,
+	/// Whether this user has entered their key for that server
+	pub is_connected: bool,
+	/// Whether the server no longer accepts the key of this user
+	pub is_rejected: bool,
+	/// Number of listens the server has not received yet
+	pub num_pending: usize,
+}
+
+impl From<scrobble::Status> for Scrobbling {
+	fn from(s: scrobble::Status) -> Self {
+		Self {
+			server: s.server,
+			is_connected: s.is_connected,
+			is_rejected: s.is_rejected,
+			num_pending: s.num_pending,
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ScrobblingKey {
+	pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct NowPlaying {
+	#[schema(value_type = String, examples("my_music/destiny.mp3"))]
+	pub path: PathBuf,
+	/// How far into the song playback is, in seconds
+	#[serde(default)]
+	pub position: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Listen {
+	#[schema(value_type = String, examples("my_music/destiny.mp3"))]
+	pub path: PathBuf,
+	/// When the song started playing, in seconds since the Unix epoch
+	#[schema(examples(1767139200))]
+	pub listened_at: i64,
+}
+
+impl From<Listen> for scrobble::Listen {
+	fn from(l: Listen) -> Self {
+		Self {
+			virtual_path: l.path,
+			listened_at: l.listened_at,
 		}
 	}
 }

@@ -21,6 +21,7 @@ Clients that support OpenSubsonic API keys can be given a Polaris authentication
 - Streaming and downloading songs, with support for seeking
 - Bitrate limits (`maxBitRate`), when [transcoding](TRANSCODING.md) is available. Without it, songs are streamed as they are.
 - Album art and pictures of artists, including those looked up online (see `fetch_artist_images` in the [configuration](CONFIGURATION.md#pictures-of-artists))
+- Scrobbling, for users who have [set it up](SCROBBLING.md). For others, scrobble requests are accepted and ignored.
 - Playlists (each user only sees their own playlists)
 - Collection scan status, and triggering a scan (administrators only)
 
@@ -29,7 +30,6 @@ Clients that support OpenSubsonic API keys can be given a Polaris authentication
 Polaris has no equivalent for the following Subsonic features:
 
 - Starring, ratings, play counts and "now playing". Lists based on these (`starred`, `highest`, `frequent`, `recent`) are always empty, and attempts to star or rate report an error.
-- Scrobbling. Scrobble requests are accepted and ignored.
 - Lyrics, artist biographies, similar artists and top songs.
 - Podcasts, internet radio, bookmarks, shares, chat, jukebox mode and user management.
 

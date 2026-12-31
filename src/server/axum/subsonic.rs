@@ -24,7 +24,7 @@ use rand::seq::SliceRandom;
 use serde_json::{json, Map, Value};
 use tower_http::cors::{Any, CorsLayer};
 
-use crate::app::{self, auth, index, scanner, thumbnail, transcode, App};
+use crate::app::{self, auth, index, scanner, scrobble, thumbnail, transcode, App};
 
 mod id;
 mod model;
@@ -241,7 +241,7 @@ async fn dispatch(endpoint: &str, mut request: Request) -> Result<Reply, Error> 
 		"getAvatar" => Err(Error::not_found()),
 
 		// Annotation
-		"scrobble" => Reply::empty(),
+		"scrobble" => scrobble(request).await,
 		"star" | "unstar" => Err(Error::not_supported("Starring")),
 		"setRating" => Err(Error::not_supported("Rating")),
 
@@ -955,6 +955,40 @@ async fn stream(request: &Request, as_attachment: bool) -> Result<Reply, Error> 
 	Ok(Reply::Binary(response))
 }
 
+/// Clients either report the song which has just started (`submission=false`), or those
+/// which were listened to, possibly while offline.
+async fn scrobble(request: &Request) -> Result<Reply, Error> {
+	let manager = &request.app.scrobble_manager;
+	let params = &request.params;
+	params.required("id")?;
+	let paths = params.all("id").into_iter().map(|id| match Id::parse(id) {
+		Some(Id::Song(path)) => Some(path),
+		_ => None,
+	});
+
+	if params.get("submission") == Some("false") {
+		let path = paths.flatten().next().ok_or_else(Error::not_found)?;
+		manager
+			.report_playing(&request.username, path, None)
+			.await?;
+		return Reply::empty();
+	}
+
+	let times = params.all("time");
+	let listens = paths
+		.enumerate()
+		.filter_map(|(i, path)| {
+			let milliseconds = times.get(i).and_then(|t| t.trim().parse::<i64>().ok());
+			Some(scrobble::Listen {
+				virtual_path: path?,
+				listened_at: milliseconds.map_or_else(|| auth::now() as i64, |t| t / 1000),
+			})
+		})
+		.collect();
+	manager.report_listens(&request.username, listens).await?;
+	Reply::empty()
+}
+
 async fn get_cover_art(request: &Request) -> Result<Reply, Error> {
 	let id = request.params.id("id")?;
 
@@ -1024,11 +1058,12 @@ async fn get_user(request: &Request) -> Result<Reply, Error> {
 
 	let user = config_manager.get_user(username).await?;
 	let num_folders = config_manager.get_mounts().await.len();
+	let scrobbling = request.app.scrobble_manager.get_status(username).await?;
 	Reply::single(
 		"user",
 		json!({
 			"username": user.name,
-			"scrobblingEnabled": false,
+			"scrobblingEnabled": scrobbling.server.is_some() && scrobbling.is_connected,
 			"adminRole": user.is_admin(),
 			"settingsRole": user.is_admin(),
 			"downloadRole": true,

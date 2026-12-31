@@ -46,6 +46,7 @@ wait_for() {
 }
 
 wait_for "Polaris" polaris.test 5050 /api/version
+wait_for "ListenBrainz stand-in" listenbrainz.test 8100 /1/validate-token
 wait_for "Keycloak" keycloak.test 8080 /realms/polaris/.well-known/openid-configuration
 wait_for "Authelia" authelia.test 9091 /.well-known/openid-configuration https
 wait_for "authentik" authentik.test 9000 /application/o/polaris/.well-known/openid-configuration

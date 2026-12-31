@@ -2,6 +2,7 @@
 # This file is copied to runtime/polaris/polaris.toml before each run.
 
 public_url = "http://polaris.test:5050"
+listenbrainz_url = "http://listenbrainz.test:8100"
 
 [[mount_dirs]]
 name = "collection"

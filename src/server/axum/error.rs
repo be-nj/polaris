@@ -57,6 +57,10 @@ impl IntoResponse for APIError {
 			APIError::OidcAccessDenied => StatusCode::FORBIDDEN,
 			APIError::OidcAccountNotLinked => StatusCode::CONFLICT,
 			APIError::OidcPublicUrlMissing => StatusCode::INTERNAL_SERVER_ERROR,
+			APIError::ListenbrainzNotConfigured => StatusCode::NOT_IMPLEMENTED,
+			// Not 401, which means that the session with this server is no longer valid
+			APIError::ListenbrainzTokenRejected => StatusCode::BAD_REQUEST,
+			APIError::ListenbrainzUnreachable => StatusCode::BAD_GATEWAY,
 			APIError::TranscodingUnavailable => StatusCode::NOT_IMPLEMENTED,
 			APIError::TranscodingFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
 			APIError::LoudnessMeasurementFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
