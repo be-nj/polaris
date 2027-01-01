@@ -7,6 +7,7 @@ use rand::RngCore;
 
 use crate::paths::Paths;
 
+pub mod album_request;
 pub mod artist_image;
 pub mod auth;
 pub mod config;
@@ -132,6 +133,21 @@ pub enum Error {
 	#[error("Could not communicate with the ListenBrainz server: {0}")]
 	ListenbrainzUnreachable(String),
 
+	#[error("The address of DroppedNeedle is invalid")]
+	DroppedneedleUrlInvalid,
+	#[error("DroppedNeedle is not configured")]
+	DroppedneedleNotConfigured,
+	#[error("DroppedNeedle does not accept the key in the configuration")]
+	DroppedneedleKeyRejected,
+	#[error("Could not communicate with DroppedNeedle: {0}")]
+	DroppedneedleUnreachable(String),
+	#[error("This album is not in the catalog")]
+	CatalogAlbumNotFound,
+	#[error("The catalog has no cover for this album")]
+	CatalogCoverNotFound,
+	#[error("This album was not requested")]
+	AlbumRequestNotFound,
+
 	#[error("Could not deserialize configuration: `{0}`")]
 	ConfigDeserialization(toml::de::Error),
 	#[error("Could not serialize configuration: `{0}`")]
@@ -206,6 +222,7 @@ pub enum Error {
 pub struct App {
 	pub socket_address: SocketAddr,
 	pub web_dir_path: PathBuf,
+	pub album_request_manager: album_request::Manager,
 	pub ddns_manager: ddns::Manager,
 	pub scanner: scanner::Scanner,
 	pub index_manager: index::Manager,
@@ -250,9 +267,19 @@ impl App {
 			index_manager.clone(),
 			ndb_manager.clone(),
 		);
-		let scrobble_manager =
-			scrobble::Manager::new(config_manager.clone(), index_manager.clone(), ndb_manager);
+		let scrobble_manager = scrobble::Manager::new(
+			config_manager.clone(),
+			index_manager.clone(),
+			ndb_manager.clone(),
+		);
 		scrobble_manager.deliver_in_background();
+		let album_request_manager = album_request::Manager::new(
+			config_manager.clone(),
+			index_manager.clone(),
+			scanner.clone(),
+			ndb_manager,
+		);
+		album_request_manager.follow_in_background();
 		let thumbnail_manager = thumbnail::Manager::new(thumbnails_dir_path);
 
 		let ffmpeg_path = std::env::var_os("POLARIS_FFMPEG_PATH")
@@ -284,6 +311,7 @@ impl App {
 		let app = Self {
 			socket_address,
 			web_dir_path: paths.web_dir_path,
+			album_request_manager,
 			ddns_manager,
 			scanner,
 			index_manager,

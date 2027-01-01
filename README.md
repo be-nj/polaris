@@ -103,6 +103,7 @@ The goals of this project are:
 - 🎚️ [Transcoding](docs/TRANSCODING.md)
 - 🔊 [Playing songs at a similar volume](docs/LOUDNESS.md)
 - 📈 [Scrobbling](docs/SCROBBLING.md)
+- 📥 [Album requests](docs/ALBUM_REQUESTS.md)
 - 🔑 [Single sign-on](docs/SSO.md)
 - 👷 [Contribute to Polaris](CONTRIBUTING.md)
 - 🛟 [Maintenance Runbooks](docs/MAINTENANCE.md)

@@ -49,7 +49,7 @@ pub struct Artist {
 	pub albums: Vec<Album>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AlbumHeader {
 	pub name: String,
 	pub artwork: Option<PathBuf>,

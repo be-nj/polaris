@@ -5,6 +5,8 @@ export const POLARIS_URL = process.env.POLARIS_URL ?? "http://127.0.0.1:5050";
 
 export const LOCAL_ADMIN = { name: "local-admin", password: "local-admin-password" };
 export const LOCAL_USER = { name: "local-user", password: "local-user-password" };
+/** Reserved for the scrobbling tests: songs played by other tests would show up in theirs */
+export const LOCAL_LISTENER = { name: "local-listener", password: "local-listener-password" };
 
 export interface Session {
 	name: string;

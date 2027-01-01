@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::app::{
-	config, index, loudness, peaks, playlist, scanner, scrobble, thumbnail, transcode,
+	album_request, config, index, loudness, peaks, playlist, scanner, scrobble, thumbnail,
+	transcode,
 };
 use std::{collections::HashMap, convert::From, path::PathBuf, time::UNIX_EPOCH};
 
@@ -653,7 +654,7 @@ impl From<index::Artist> for Artist {
 	}
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AlbumHeader {
 	#[schema(examples("Destiny", "Swing Tunes"))]
 	pub name: String,
@@ -726,4 +727,155 @@ pub struct GetRecentAlbumsParameters {
 	pub offset: Option<usize>,
 	#[schema(examples(100, 1000))]
 	pub count: Option<usize>,
+}
+
+#[derive(Clone, Serialize, Deserialize, IntoParams, ToSchema)]
+pub struct CatalogSearchParameters {
+	/// Name of an artist, title of an album, or both
+	#[param(example = "dire straits")]
+	pub query: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CatalogAlbum {
+	/// Identifies the album in MusicBrainz (release group)
+	#[schema(examples("b02f651e-32a1-30ae-bc23-070b59170278"))]
+	pub id: String,
+	#[schema(examples("Brothers in Arms"))]
+	pub title: String,
+	#[schema(examples("Dire Straits"))]
+	pub artist: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schema(examples(1985))]
+	pub year: Option<i64>,
+}
+
+impl From<album_request::CatalogAlbum> for CatalogAlbum {
+	fn from(a: album_request::CatalogAlbum) -> Self {
+		Self {
+			id: a.id,
+			title: a.title,
+			artist: a.artist,
+			year: a.year,
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CatalogAlbumDetails {
+	#[serde(flatten)]
+	pub album: CatalogAlbum,
+	pub songs: Vec<CatalogSong>,
+}
+
+impl From<album_request::CatalogAlbumDetails> for CatalogAlbumDetails {
+	fn from(a: album_request::CatalogAlbumDetails) -> Self {
+		Self {
+			album: a.album.into(),
+			songs: a.songs.into_iter().map(|s| s.into()).collect(),
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CatalogSong {
+	#[schema(examples(1))]
+	pub disc_number: i64,
+	#[schema(examples(1))]
+	pub track_number: i64,
+	#[schema(examples("So Far Away"))]
+	pub title: String,
+	/// In seconds
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schema(examples(312))]
+	pub duration: Option<i64>,
+}
+
+impl From<album_request::CatalogSong> for CatalogSong {
+	fn from(s: album_request::CatalogSong) -> Self {
+		Self {
+			disc_number: s.disc_number,
+			track_number: s.track_number,
+			title: s.title,
+			duration: s.duration_seconds,
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AlbumRequests {
+	/// Whether this server is set up to download albums
+	pub is_enabled: bool,
+	pub requests: Vec<AlbumRequest>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumRequestStatus {
+	/// Looking for a download
+	Searching,
+	/// The download could not start yet
+	Waiting,
+	/// Someone has to make a decision in DroppedNeedle
+	NeedsReview,
+	Downloading,
+	/// The album is downloaded, but not in the collection yet
+	Adding,
+	Available,
+	/// Some songs of the album could not be downloaded
+	Incomplete,
+	Failed,
+}
+
+impl From<album_request::Status> for AlbumRequestStatus {
+	fn from(s: album_request::Status) -> Self {
+		match s {
+			album_request::Status::Searching => Self::Searching,
+			album_request::Status::Waiting => Self::Waiting,
+			album_request::Status::NeedsReview => Self::NeedsReview,
+			album_request::Status::Downloading => Self::Downloading,
+			album_request::Status::Adding => Self::Adding,
+			album_request::Status::Available => Self::Available,
+			album_request::Status::Incomplete => Self::Incomplete,
+			album_request::Status::Failed => Self::Failed,
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AlbumRequest {
+	#[serde(flatten)]
+	pub album: CatalogAlbum,
+	/// In seconds since the Unix epoch
+	#[schema(examples(1798806592))]
+	pub requested_at: i64,
+	pub status: AlbumRequestStatus,
+	/// Percentage of the download which is complete
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schema(examples(42))]
+	pub progress: Option<u8>,
+	/// Seconds until the download is expected to complete
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schema(examples(180))]
+	pub remaining: Option<i64>,
+	/// What went wrong
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub error: Option<String>,
+	/// Album of the collection this request led to
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub collection_album: Option<AlbumHeader>,
+}
+
+impl From<album_request::Request> for AlbumRequest {
+	fn from(r: album_request::Request) -> Self {
+		Self {
+			album: r.album.into(),
+			requested_at: r.requested_at,
+			status: r.status.into(),
+			progress: r.progress_percent,
+			remaining: r.remaining_seconds,
+			error: r.error,
+			collection_album: r.collection_album.map(|a| a.into()),
+		}
+	}
 }

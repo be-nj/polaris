@@ -3,6 +3,8 @@
 
 public_url = "http://polaris.test:5050"
 listenbrainz_url = "http://listenbrainz.test:8100"
+droppedneedle_url = "http://droppedneedle.test:8688"
+droppedneedle_key = "e2e-droppedneedle-key"
 
 [[mount_dirs]]
 name = "collection"
@@ -12,6 +14,11 @@ source = "/music/small-collection"
 name = "formats"
 source = "/music/formats"
 
+# Albums requested by the tests end up here
+[[mount_dirs]]
+name = "downloads"
+source = "/downloads"
+
 [[users]]
 name = "local-admin"
 initial_password = "local-admin-password"
@@ -20,6 +27,11 @@ admin = true
 [[users]]
 name = "local-user"
 initial_password = "local-user-password"
+
+# Only used by the scrobbling tests, which look at everything this user plays
+[[users]]
+name = "local-listener"
+initial_password = "local-listener-password"
 
 [[oidc_providers]]
 name = "keycloak"

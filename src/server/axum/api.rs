@@ -18,8 +18,8 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
 	app::{
-		artist_image, auth, config, ddns, index, loudness, peaks, playlist, scanner, scrobble,
-		thumbnail, transcode, App,
+		album_request, artist_image, auth, config, ddns, index, loudness, peaks, playlist, scanner,
+		scrobble, thumbnail, transcode, App,
 	},
 	server::{
 		dto, error::APIError, APIMajorVersion, API_ARRAY_SEPARATOR, API_MAJOR_VERSION,
@@ -83,6 +83,12 @@ pub fn router() -> OpenApiRouter<App> {
 		.routes(routes!(get_scrobbling, put_scrobbling, delete_scrobbling))
 		.routes(routes!(put_now_playing))
 		.routes(routes!(post_listens))
+		// Album requests
+		.routes(routes!(get_catalog_search))
+		.routes(routes!(get_catalog_album))
+		.routes(routes!(get_catalog_cover))
+		.routes(routes!(get_album_requests))
+		.routes(routes!(put_album_request, delete_album_request))
 		// Layers
 		.layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
 		.layer(DefaultBodyLimit::max(10 * 1024 * 1024)) // 10MB
@@ -1433,6 +1439,166 @@ async fn post_listens(
 	let listens = listens.into_iter().map(|l| l.into()).collect();
 	scrobble_manager
 		.report_listens(auth.get_username(), listens)
+		.await?;
+	Ok(())
+}
+
+#[utoipa::path(
+	get,
+	path = "/catalog/search",
+	tag = "Album Requests",
+	description = "Returns albums which match a search query and are not in the collection. When the query is the name of an artist, returns all of their albums.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	params(dto::CatalogSearchParameters),
+	responses(
+		(status = 200, body = Vec<dto::CatalogAlbum>),
+		(status = 501, description = "The server is not set up to download albums."),
+		(status = 502, description = "DroppedNeedle could not be reached."),
+	),
+)]
+async fn get_catalog_search(
+	_auth: Auth,
+	State(album_request_manager): State<album_request::Manager>,
+	Query(parameters): Query<dto::CatalogSearchParameters>,
+) -> Result<Json<Vec<dto::CatalogAlbum>>, APIError> {
+	let albums = album_request_manager.search(&parameters.query).await?;
+	Ok(Json(albums.into_iter().map(|a| a.into()).collect()))
+}
+
+#[utoipa::path(
+	get,
+	path = "/catalog/album/{id}",
+	tag = "Album Requests",
+	description = "Returns details about an album which does not have to be in the collection.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	params(("id", example = "b02f651e-32a1-30ae-bc23-070b59170278")),
+	responses(
+		(status = 200, body = dto::CatalogAlbumDetails),
+		(status = 404),
+		(status = 501, description = "The server is not set up to download albums."),
+		(status = 502, description = "DroppedNeedle could not be reached."),
+	),
+)]
+async fn get_catalog_album(
+	_auth: Auth,
+	State(album_request_manager): State<album_request::Manager>,
+	Path(id): Path<String>,
+) -> Result<Json<dto::CatalogAlbumDetails>, APIError> {
+	Ok(Json(album_request_manager.get_album(&id).await?.into()))
+}
+
+#[utoipa::path(
+	get,
+	path = "/catalog/album/{id}/cover",
+	tag = "Album Requests",
+	description = "Returns the cover of an album which does not have to be in the collection.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	params(("id", example = "b02f651e-32a1-30ae-bc23-070b59170278")),
+	responses(
+		(status = 200, body = [u8]),
+		(status = 404),
+		(status = 501, description = "The server is not set up to download albums."),
+		(status = 502, description = "DroppedNeedle could not be reached."),
+	),
+)]
+async fn get_catalog_cover(
+	_auth: Auth,
+	State(album_request_manager): State<album_request::Manager>,
+	Path(id): Path<String>,
+) -> Result<impl IntoResponse, APIError> {
+	let (image, content_type) = album_request_manager.get_cover(&id).await?;
+	let headers = [
+		(http::header::CONTENT_TYPE, content_type),
+		(http::header::CACHE_CONTROL, "private, max-age=604800"),
+	];
+	Ok((headers, image))
+}
+
+#[utoipa::path(
+	get,
+	path = "/album_requests",
+	tag = "Album Requests",
+	description = "Returns the albums the current user has requested, most recent first, and whether this server is set up to download albums.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	responses(
+		(status = 200, body = dto::AlbumRequests),
+	),
+)]
+async fn get_album_requests(
+	auth: Auth,
+	State(album_request_manager): State<album_request::Manager>,
+) -> Result<Json<dto::AlbumRequests>, APIError> {
+	let requests = album_request_manager.list(auth.get_username()).await?;
+	Ok(Json(dto::AlbumRequests {
+		is_enabled: album_request_manager.is_enabled().await,
+		requests: requests.into_iter().map(|r| r.into()).collect(),
+	}))
+}
+
+#[utoipa::path(
+	put,
+	path = "/album_requests/{id}",
+	tag = "Album Requests",
+	description = "Has an album downloaded into the collection. Does nothing if the current user is already waiting for it. Starts over if an earlier attempt failed.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	params(("id", example = "b02f651e-32a1-30ae-bc23-070b59170278")),
+	responses(
+		(status = 200),
+		(status = 404, description = "This album is not in the catalog."),
+		(status = 501, description = "The server is not set up to download albums."),
+		(status = 502, description = "DroppedNeedle could not be reached."),
+	),
+)]
+async fn put_album_request(
+	auth: Auth,
+	State(album_request_manager): State<album_request::Manager>,
+	Path(id): Path<String>,
+) -> Result<(), APIError> {
+	album_request_manager
+		.request(auth.get_username(), &id)
+		.await?;
+	Ok(())
+}
+
+#[utoipa::path(
+	delete,
+	path = "/album_requests/{id}",
+	tag = "Album Requests",
+	description = "Removes a request of the current user. The download stops unless another user is waiting for the same album. Albums which were already downloaded stay in the collection.",
+	security(
+		("auth_token" = []),
+		("auth_query_param" = []),
+	),
+	params(("id", example = "b02f651e-32a1-30ae-bc23-070b59170278")),
+	responses(
+		(status = 200),
+		(status = 404, description = "The current user did not request this album."),
+		(status = 501, description = "The server is not set up to download albums."),
+		(status = 502, description = "DroppedNeedle could not be reached."),
+	),
+)]
+async fn delete_album_request(
+	auth: Auth,
+	State(album_request_manager): State<album_request::Manager>,
+	Path(id): Path<String>,
+) -> Result<(), APIError> {
+	album_request_manager
+		.remove(auth.get_username(), &id)
 		.await?;
 	Ok(())
 }

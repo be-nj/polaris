@@ -1,3 +1,4 @@
+use log::error;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -103,6 +104,16 @@ pub enum APIError {
 	ListenbrainzTokenRejected,
 	#[error("The server which keeps track of what you listen to could not be reached")]
 	ListenbrainzUnreachable,
+	#[error("This server is not set up to download albums")]
+	AlbumRequestsNotConfigured,
+	#[error("The server which downloads albums could not be reached")]
+	AlbumRequestsUnavailable,
+	#[error("This album is not in the catalog")]
+	CatalogAlbumNotFound,
+	#[error("The catalog has no cover for this album")]
+	CatalogCoverNotFound,
+	#[error("This album was not requested")]
+	AlbumRequestNotFound,
 	#[error("Audio transcoding is not available on this server")]
 	TranscodingUnavailable,
 	#[error("Could not transcode audio file: {0}")]
@@ -189,6 +200,18 @@ impl From<app::Error> for APIError {
 			app::Error::ListenbrainzNotConfigured => APIError::ListenbrainzNotConfigured,
 			app::Error::ListenbrainzTokenRejected => APIError::ListenbrainzTokenRejected,
 			app::Error::ListenbrainzUnreachable(_) => APIError::ListenbrainzUnreachable,
+
+			app::Error::DroppedneedleUrlInvalid => APIError::Internal,
+			app::Error::DroppedneedleNotConfigured => APIError::AlbumRequestsNotConfigured,
+			e @ (app::Error::DroppedneedleKeyRejected
+			| app::Error::DroppedneedleUnreachable(_)) => {
+				// Users are not told why, administrators need to know
+				error!("{e}");
+				APIError::AlbumRequestsUnavailable
+			}
+			app::Error::CatalogAlbumNotFound => APIError::CatalogAlbumNotFound,
+			app::Error::CatalogCoverNotFound => APIError::CatalogCoverNotFound,
+			app::Error::AlbumRequestNotFound => APIError::AlbumRequestNotFound,
 
 			app::Error::ConfigDeserialization(_) => APIError::Internal,
 			app::Error::ConfigSerialization(_) => APIError::Internal,

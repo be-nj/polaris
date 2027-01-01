@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 rm -rf runtime
-mkdir -p runtime/polaris runtime/certs
+mkdir -p runtime/polaris runtime/certs runtime/downloads
 cp polaris.toml runtime/polaris/polaris.toml
 
 # Certificate authority trusted by Polaris, and certificates of the services using HTTPS
