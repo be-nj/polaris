@@ -11,7 +11,7 @@ use notify_debouncer_full::{
 };
 use rand::{rngs::OsRng, RngCore};
 use regex::Regex;
-use tokio::sync::{futures::Notified, Notify, RwLock};
+use tokio::sync::{futures::Notified, Mutex, Notify, RwLock};
 
 use crate::app::Error;
 
@@ -151,6 +151,9 @@ fn parse_listenbrainz_url(url: &str) -> Result<String, Error> {
 pub struct Manager {
 	config_file_path: PathBuf,
 	config: Arc<RwLock<Config>>,
+	/// Held while the configuration and its file differ. Without this, reading the file again
+	/// could undo a change which has not been written to it yet.
+	file_lock: Arc<Mutex<()>>,
 	auth_secret: auth::Secret,
 	#[allow(dead_code)]
 	file_watcher: Arc<Debouncer<RecommendedWatcher, RecommendedCache>>,
@@ -196,6 +199,7 @@ impl Manager {
 		let manager = Self {
 			config_file_path: config_file_path.to_owned(),
 			config: Arc::new(RwLock::new(Config::default())),
+			file_lock: Arc::default(),
 			auth_secret,
 			file_watcher: Arc::new(debouncer),
 			change_notify: Arc::default(),
@@ -225,6 +229,7 @@ impl Manager {
 	}
 
 	async fn reload_config(&self) -> Result<(), Error> {
+		let _lock = self.file_lock.lock().await;
 		let config = Self::read_config(&self.config_file_path).await?;
 		self.apply_config(config).await
 	}
@@ -266,6 +271,7 @@ impl Manager {
 		&self,
 		op: F,
 	) -> Result<(), Error> {
+		let _lock = self.file_lock.lock().await;
 		{
 			let mut config = self.config.write().await;
 			op(&mut config)?;
@@ -614,6 +620,27 @@ mod test {
 			.await
 			.unwrap();
 		assert!(manager.get_user("Walter").await.is_ok());
+	}
+
+	#[tokio::test(flavor = "multi_thread")]
+	async fn reloading_does_not_undo_changes() {
+		let ctx = test::ContextBuilder::new(test_name!()).build().await;
+		let manager = ctx.config_manager.clone();
+		let reload = tokio::spawn(async move {
+			loop {
+				manager.reload_config().await.unwrap();
+			}
+		});
+		for i in 0..200 {
+			let pattern = format!("pattern_{i}");
+			ctx.config_manager
+				.set_index_album_art_pattern(Regex::new(&pattern).unwrap())
+				.await
+				.unwrap();
+			let actual = ctx.config_manager.get_index_album_art_pattern().await;
+			assert_eq!(actual.as_str(), pattern);
+		}
+		reload.abort();
 	}
 
 	#[tokio::test]
