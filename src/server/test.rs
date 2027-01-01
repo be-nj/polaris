@@ -11,6 +11,7 @@ pub mod constants;
 pub mod protocol;
 
 mod admin;
+mod album_request;
 mod auth;
 mod browser;
 mod collection;

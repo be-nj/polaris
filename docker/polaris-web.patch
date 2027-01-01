@@ -1,5 +1,53 @@
+diff --git a/src/album-requests.ts b/src/album-requests.ts
+new file mode 100644
+index 0000000..8376066
+--- /dev/null
++++ b/src/album-requests.ts
+@@ -0,0 +1,42 @@
++import { AlbumHeader, AlbumRequest } from "@/api/dto";
++import { getAlbum } from "@/api/endpoints";
++import { pluralize } from "@/format";
++import { usePlaybackStore } from "@/stores/playback";
++
++export function formatRequestStatus(request: AlbumRequest, short: boolean): string {
++	switch (request.status) {
++		case "searching":
++			return "Searching";
++		case "waiting":
++			return short ? "Waiting" : "Waiting for the download to start";
++		case "needs_review":
++			return short ? "Needs review" : "An administrator has to review the download";
++		case "downloading": {
++			const progress = `${request.progress || 0}%`;
++			if (short || request.remaining === undefined) {
++				return progress;
++			}
++			const minutes = Math.max(1, Math.round(request.remaining / 60));
++			return `${progress}, about ${minutes} ${pluralize("minute", minutes)} left`;
++		}
++		case "adding":
++			return short ? "Adding" : "Adding to your collection";
++		case "available":
++			return short ? "Added" : "In your collection";
++		case "incomplete":
++			return short ? "Incomplete" : "Some songs could not be found";
++		case "failed":
++			return request.error || "No download was found";
++	}
++}
++
++/** Returns a function which plays an album of the collection */
++export function useAlbumPlayback() {
++	const playback = usePlaybackStore();
++	return async (album: AlbumHeader) => {
++		const { songs } = await getAlbum({ name: album.name, artists: album.main_artists });
++		playback.clear();
++		playback.stop();
++		playback.queueTracks(songs.map(s => s.path));
++	};
++}
 diff --git a/src/api/dto.ts b/src/api/dto.ts
-index 33d3683..11658d4 100644
+index 33d3683..16bd2ac 100644
 --- a/src/api/dto.ts
 +++ b/src/api/dto.ts
 @@ -65,6 +65,7 @@ export interface Genre extends GenreHeader {
@@ -10,7 +58,7 @@ index 33d3683..11658d4 100644
  	num_albums_as_performer: number;
  	num_albums_as_additional_performer: number;
  	num_albums_as_composer: number;
-@@ -127,6 +128,23 @@ export interface Song {
+@@ -127,6 +128,58 @@ export interface Song {
  
  export type Peaks = Uint8Array;
  
@@ -31,14 +79,61 @@ index 33d3683..11658d4 100644
 +	listened_at: number;
 +}
 +
++export interface CatalogAlbum {
++	id: string;
++	title: string;
++	artist: string;
++	year?: number;
++}
++
++export interface CatalogSong {
++	disc_number: number;
++	track_number: number;
++	title: string;
++	duration?: number;
++}
++
++export interface CatalogAlbumDetails extends CatalogAlbum {
++	songs: CatalogSong[];
++}
++
++export type AlbumRequestStatus =
++	"searching" | "waiting" | "needs_review" | "downloading" | "adding" | "available" | "incomplete" | "failed";
++
++export interface AlbumRequest extends CatalogAlbum {
++	requested_at: number;
++	status: AlbumRequestStatus;
++	progress?: number;
++	remaining?: number;
++	error?: string;
++	collection_album?: AlbumHeader;
++}
++
++export interface AlbumRequests {
++	is_enabled: boolean;
++	requests: AlbumRequest[];
++}
++
  export type SavePlaylistInput = {
  	tracks: string[];
  };
 diff --git a/src/api/endpoints.ts b/src/api/endpoints.ts
-index f3d647e..ce47776 100644
+index f3d647e..5f1b87d 100644
 --- a/src/api/endpoints.ts
 +++ b/src/api/endpoints.ts
-@@ -11,6 +11,8 @@ import {
+@@ -2,15 +2,20 @@ import {
+ 	Album,
+ 	AlbumHeader,
+ 	AlbumKey,
++	AlbumRequests,
+ 	API_ARRAY_SEPARATOR,
+ 	Artist,
+ 	ArtistHeader,
+ 	Authorization,
+ 	BrowserEntry,
++	CatalogAlbum,
++	CatalogAlbumDetails,
+ 	Genre,
  	GenreHeader,
  	IndexStatus,
  	InitialSetup,
@@ -47,7 +142,7 @@ index f3d647e..ce47776 100644
  	MountDir,
  	NewSettings,
  	NewUser,
-@@ -18,6 +20,7 @@ import {
+@@ -18,6 +23,7 @@ import {
  	Playlist,
  	PlaylistHeader,
  	SavePlaylistInput,
@@ -55,7 +150,7 @@ index f3d647e..ce47776 100644
  	Settings,
  	Song,
  	SongList,
-@@ -304,10 +307,53 @@ export async function get_peaks(path: string): Promise<Peaks> {
+@@ -304,10 +310,79 @@ export async function get_peaks(path: string): Promise<Peaks> {
  	return await response.arrayBuffer().then((buffer) => new Uint8Array(buffer));
  }
  
@@ -96,6 +191,32 @@ index f3d647e..ce47776 100644
 +		body: JSON.stringify(listens),
 +		headers: { "Content-Type": "application/json" },
 +	});
++}
++
++// Album requests
++
++export async function searchCatalog(query: string): Promise<CatalogAlbum[]> {
++	return (await request(`/catalog/search?query=${encodeURIComponent(query)}`)).json();
++}
++
++export async function getCatalogAlbum(id: string): Promise<CatalogAlbumDetails> {
++	return (await request(`/catalog/album/${encodeURIComponent(id)}`)).json();
++}
++
++export async function getAlbumRequests(): Promise<AlbumRequests> {
++	return (await request("/album_requests")).json();
++}
++
++export async function putAlbumRequest(id: string): Promise<void> {
++	await request(`/album_requests/${encodeURIComponent(id)}`, { method: "PUT" });
++}
++
++export async function deleteAlbumRequest(id: string): Promise<void> {
++	await request(`/album_requests/${encodeURIComponent(id)}`, { method: "DELETE" });
++}
++
++export function makeCatalogCoverURL(id: string) {
++	return `api/catalog/album/${encodeURIComponent(id)}/cover?auth_token=${getAuthToken()}`;
 +}
 +
  export function makeAudioURL(path: string) {
@@ -1221,6 +1342,174 @@ index 3d9903d..f067d26 100644
  
  const isTinyScreen = useMediaQuery("(width < 80rem)");
  const isSmallScreen = useMediaQuery("(width < 96rem)");
+diff --git a/src/components/library/AlbumRequestButton.vue b/src/components/library/AlbumRequestButton.vue
+new file mode 100644
+index 0000000..f051bfd
+--- /dev/null
++++ b/src/components/library/AlbumRequestButton.vue
+@@ -0,0 +1,62 @@
++<template>
++	<div data-pw="album-request" :data-status="request?.status">
++		<Button v-if="!request" :label="label" icon="download" :severity="prominent ? 'primary' : 'secondary'"
++			:aria-label="`Get ${album.title}`" class="w-full h-11 lg:h-9" @click="run(() => requests.add(album))"
++			data-pw="get-album" />
++
++		<Button v-else-if="request.collection_album" label="Play" icon="play_arrow"
++			:aria-label="`Play ${album.title}`" class="w-full h-11 lg:h-9" @click="play(request.collection_album)"
++			data-pw="play-album" />
++
++		<Button v-else-if="request.status == 'failed'" label="Try again" icon="refresh" severity="secondary"
++			:aria-label="`Try again to get ${album.title}`" class="w-full h-11 lg:h-9"
++			@click="run(() => requests.add(album))" data-pw="get-album" />
++
++		<div v-else class="h-11 lg:h-9 flex items-center gap-1">
++			<div class="grow min-w-0 flex flex-col gap-1.5">
++				<div class="truncate text-xs font-medium text-ls-700 dark:text-ds-300">{{ status }}</div>
++				<ProgressBar v-if="isUnfinished" :value="request.progress || 0" />
++			</div>
++			<CancelButton v-if="isUnfinished" :title="album.title" @click="run(() => requests.remove(album.id))" />
++		</div>
++
++		<p v-if="hasFailed" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
++			This did not work. Try again later.
++		</p>
++	</div>
++</template>
++
++<script setup lang="ts">
++import { computed, ref } from "vue";
++
++import { CatalogAlbum } from "@/api/dto";
++import { formatRequestStatus, useAlbumPlayback } from "@/album-requests";
++import Button from "@/components/basic/Button.vue";
++import CancelButton from "@/components/library/CancelButton.vue";
++import ProgressBar from "@/components/library/ProgressBar.vue";
++import { useAlbumRequestsStore } from "@/stores/album-requests";
++
++const { album, label = "Get" } = defineProps<{
++	album: CatalogAlbum,
++	label?: string,
++	prominent?: boolean,
++}>();
++
++const requests = useAlbumRequestsStore();
++const play = useAlbumPlayback();
++
++const request = computed(() => requests.find(album.id));
++const isUnfinished = computed(() => requests.unfinished.some(r => r.id == album.id));
++const status = computed(() => request.value && formatRequestStatus(request.value, true));
++
++const hasFailed = ref(false);
++
++async function run(action: () => Promise<void>) {
++	hasFailed.value = false;
++	try {
++		await action();
++	} catch (e) {
++		hasFailed.value = true;
++	}
++}
++</script>
+diff --git a/src/components/library/AlbumRequests.vue b/src/components/library/AlbumRequests.vue
+new file mode 100644
+index 0000000..73beed9
+--- /dev/null
++++ b/src/components/library/AlbumRequests.vue
+@@ -0,0 +1,94 @@
++<template>
++	<div class="flex flex-col">
++		<PageHeader title="Requests" />
++
++		<div v-if="requests.requests.length" class="grow min-h-0 -mx-4 px-4 overflow-y-auto flex flex-col gap-8"
++			tabindex="-1">
++			<section v-for="group of groups" :key="group.label">
++				<SectionTitle :label="group.label" class="!mb-2" />
++				<ul class="flex flex-col gap-2">
++					<li v-for="request of group.requests" :key="request.id" data-pw="request-row"
++						class="min-h-16 flex flex-wrap items-center gap-x-3 gap-y-1">
++						<div class="w-14 h-14 shrink-0">
++							<AlbumArt :url="makeCatalogCoverURL(request.id)" rounding="rounded" />
++						</div>
++						<div class="grow basis-0 min-w-0 flex flex-col gap-0.5">
++							<div class="truncate text-sm font-medium text-ls-900 dark:text-ds-200">{{ request.title }}</div>
++							<div class="truncate text-xs text-ls-500 dark:text-ds-400">{{ request.artist }}</div>
++							<div v-if="request.status != 'available'" class="text-xs text-ls-700 dark:text-ds-300">
++								{{ formatRequestStatus(request, false) }}
++							</div>
++							<ProgressBar v-if="request.status == 'downloading'" :value="request.progress || 0"
++								class="mt-1" />
++						</div>
++						<CancelButton v-if="group.isUnfinished" :title="request.title" class="!mr-0"
++							@click="run(() => requests.remove(request.id))" />
++						<div v-else class="flex gap-2"
++							:class="{ 'basis-full pl-[4.25rem]': isMobile && request.status != 'available' }">
++							<Button v-if="request.collection_album" label="Play" icon="play_arrow"
++								:aria-label="`Play ${request.title}`" class="h-11 lg:h-9"
++								@click="play(request.collection_album)" />
++							<Button v-if="request.status != 'available'" label="Try again" severity="secondary"
++								:aria-label="`Try again to get ${request.title}`" class="h-11 lg:h-9"
++								@click="run(() => requests.add(request))" data-pw="try-again" />
++							<Button label="Remove" severity="tertiary" :aria-label="`Remove ${request.title} from this list`"
++								class="h-11 lg:h-9" @click="run(() => requests.remove(request.id))"
++								data-pw="remove-request" />
++						</div>
++					</li>
++				</ul>
++			</section>
++			<Error v-if="hasFailed">
++				This did not work. Try again later.
++			</Error>
++		</div>
++
++		<div v-else class="grow flex items-start mt-40 justify-center text-center">
++			<BlankStateFiller icon="download">
++				Albums you get from the search page show up here.
++			</BlankStateFiller>
++		</div>
++	</div>
++</template>
++
++<script setup lang="ts">
++import { computed, ref } from "vue";
++
++import { makeCatalogCoverURL } from "@/api/endpoints";
++import { formatRequestStatus, useAlbumPlayback } from "@/album-requests";
++import AlbumArt from "@/components/AlbumArt.vue";
++import BlankStateFiller from "@/components/basic/BlankStateFiller.vue";
++import Button from "@/components/basic/Button.vue";
++import Error from "@/components/basic/Error.vue";
++import PageHeader from "@/components/basic/PageHeader.vue";
++import SectionTitle from "@/components/basic/SectionTitle.vue";
++import CancelButton from "@/components/library/CancelButton.vue";
++import ProgressBar from "@/components/library/ProgressBar.vue";
++import { useIsMobile } from "@/mobile";
++import { useAlbumRequestsStore } from "@/stores/album-requests";
++
++const requests = useAlbumRequestsStore();
++requests.follow();
++
++const isMobile = useIsMobile();
++const play = useAlbumPlayback();
++const hasFailed = ref(false);
++
++const groups = computed(() => {
++	const withStatus = (...statuses: string[]) => requests.requests.filter(r => statuses.includes(r.status));
++	return [
++		{ label: "On the way", requests: requests.unfinished, isUnfinished: true },
++		{ label: "Did not work", requests: withStatus("failed", "incomplete"), isUnfinished: false },
++		{ label: "Added to your collection", requests: withStatus("available"), isUnfinished: false },
++	].filter(g => g.requests.length);
++});
++
++async function run(action: () => Promise<void>) {
++	hasFailed.value = false;
++	try {
++		await action();
++	} catch (e) {
++		hasFailed.value = true;
++	}
++}
++</script>
 diff --git a/src/components/library/AlbumSong.vue b/src/components/library/AlbumSong.vue
 index c8f0b70..f81a312 100644
 --- a/src/components/library/AlbumSong.vue
@@ -1436,6 +1725,160 @@ index da3dceb..7d84424 100644
                      autofocus clearable />
                  <!-- TODO tooltips -->
                  <Switch v-model="preferences.artistListMode"
+diff --git a/src/components/library/CancelButton.vue b/src/components/library/CancelButton.vue
+new file mode 100644
+index 0000000..bc7df43
+--- /dev/null
++++ b/src/components/library/CancelButton.vue
+@@ -0,0 +1,11 @@
++<template>
++	<button type="button" :aria-label="`Cancel ${title}`" data-pw="cancel-request" class="w-11 h-11 lg:w-9 lg:h-9 -mr-2 shrink-0 flex items-center justify-center rounded-md
++		text-ls-500 dark:text-ds-400 hover:bg-ls-100 dark:hover:bg-ds-0/20
++		focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600">
++		<span class="material-icons-round" aria-hidden="true">close</span>
++	</button>
++</template>
++
++<script setup lang="ts">
++defineProps<{ title: string }>();
++</script>
+diff --git a/src/components/library/CatalogAlbum.vue b/src/components/library/CatalogAlbum.vue
+new file mode 100644
+index 0000000..8358c9d
+--- /dev/null
++++ b/src/components/library/CatalogAlbum.vue
+@@ -0,0 +1,74 @@
++<template>
++	<div class="flex flex-col">
++		<PageHeader :title="album?.title || 'Album'" />
++
++		<div v-if="album" class="grow min-h-0 -mx-4 px-4 overflow-y-auto" tabindex="-1">
++			<div class="mb-6 flex items-center gap-4">
++				<div class="w-32 h-32 lg:w-40 lg:h-40 shrink-0">
++					<AlbumArt :url="makeCatalogCoverURL(album.id)" rounding="rounded-lg" />
++				</div>
++				<div class="min-w-0 text-sm text-ls-500 dark:text-ds-400">
++					<div class="text-base font-medium text-ls-900 dark:text-ds-200">{{ album.artist }}</div>
++					<div v-if="album.year">{{ album.year }}</div>
++					<div v-if="album.songs.length">{{ album.songs.length }} {{ pluralize("song", album.songs.length) }}</div>
++				</div>
++			</div>
++			<AlbumRequestButton :album="album" label="Get album" prominent class="mb-6 lg:w-48" />
++			<ol v-for="[disc, songs] of discs" :key="disc" class="mb-6">
++				<SectionTitle v-if="discs.size > 1" :label="`Disc ${disc}`" icon="numbers" class="!mb-2" />
++				<li v-for="song of songs" :key="song.track_number" data-pw="catalog-song"
++					class="h-10 flex items-center gap-4 text-sm text-ls-700 dark:text-ds-300">
++					<span class="w-6 shrink-0 text-right text-ls-500 dark:text-ds-400">{{ song.track_number }}</span>
++					<span class="grow truncate">{{ song.title }}</span>
++					<span v-if="song.duration" class="text-xs text-ls-500 dark:text-ds-400">
++						{{ formatDuration(song.duration) }}
++					</span>
++				</li>
++			</ol>
++		</div>
++
++		<div v-else-if="isLoading" class="grow flex mt-24 items-start justify-center">
++			<Spinner />
++		</div>
++
++		<Error v-else-if="error">
++			Something went wrong while looking up this album.
++		</Error>
++	</div>
++</template>
++
++<script setup lang="ts">
++import { computed, watch } from "vue";
++import { useAsyncState } from "@vueuse/core";
++
++import { CatalogSong } from "@/api/dto";
++import { getCatalogAlbum, makeCatalogCoverURL } from "@/api/endpoints";
++import AlbumArt from "@/components/AlbumArt.vue";
++import Error from "@/components/basic/Error.vue";
++import PageHeader from "@/components/basic/PageHeader.vue";
++import SectionTitle from "@/components/basic/SectionTitle.vue";
++import Spinner from "@/components/basic/Spinner.vue";
++import AlbumRequestButton from "@/components/library/AlbumRequestButton.vue";
++import { formatDuration, pluralize } from "@/format";
++import { useAlbumRequestsStore } from "@/stores/album-requests";
++
++const props = defineProps<{ id: string }>();
++
++useAlbumRequestsStore().follow();
++
++const { state: album, isLoading, error, execute } = useAsyncState(
++	(id: string) => getCatalogAlbum(id),
++	undefined,
++	{ immediate: false, resetOnExecute: true }
++);
++
++watch(() => props.id, () => execute(0, props.id), { immediate: true });
++
++const discs = computed(() => {
++	const discs = new Map<number, CatalogSong[]>();
++	for (const song of album.value?.songs || []) {
++		discs.set(song.disc_number, [...(discs.get(song.disc_number) || []), song]);
++	}
++	return discs;
++});
++</script>
+diff --git a/src/components/library/CatalogAlbums.vue b/src/components/library/CatalogAlbums.vue
+new file mode 100644
+index 0000000..ae7ea52
+--- /dev/null
++++ b/src/components/library/CatalogAlbums.vue
+@@ -0,0 +1,51 @@
++<template>
++	<ul v-if="isMobile" class="flex flex-col gap-2">
++		<li v-for="album of albums" :key="album.id" data-pw="catalog-album" class="min-h-16 flex items-center gap-3">
++			<router-link :to="makeCatalogAlbumURL(album.id)" class="grow min-w-0 flex items-center gap-3">
++				<div class="w-14 h-14 shrink-0">
++					<AlbumArt :url="makeCatalogCoverURL(album.id)" rounding="rounded" />
++				</div>
++				<div class="min-w-0">
++					<div class="line-clamp-2 text-sm font-medium text-ls-900 dark:text-ds-200">{{ album.title }}</div>
++					<div class="truncate text-xs text-ls-500 dark:text-ds-400">{{ caption(album) }}</div>
++				</div>
++			</router-link>
++			<AlbumRequestButton :album="album" class="w-28 shrink-0" />
++		</li>
++	</ul>
++	<ul v-else class="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-x-5 gap-y-6">
++		<li v-for="album of albums" :key="album.id" data-pw="catalog-album" class="min-w-0 flex flex-col gap-2">
++			<router-link :to="makeCatalogAlbumURL(album.id)" class="grow flex flex-col gap-2 hover:opacity-90">
++				<div class="aspect-square">
++					<AlbumArt :url="makeCatalogCoverURL(album.id)" />
++				</div>
++				<div class="text-sm">
++					<div class="line-clamp-2 font-medium text-ls-900 dark:text-ds-200">{{ album.title }}</div>
++					<div class="truncate text-ls-500 dark:text-ds-400">{{ caption(album) }}</div>
++				</div>
++			</router-link>
++			<AlbumRequestButton :album="album" />
++		</li>
++	</ul>
++</template>
++
++<script setup lang="ts">
++import { computed } from "vue";
++
++import { CatalogAlbum } from "@/api/dto";
++import { makeCatalogCoverURL } from "@/api/endpoints";
++import AlbumArt from "@/components/AlbumArt.vue";
++import AlbumRequestButton from "@/components/library/AlbumRequestButton.vue";
++import { useIsMobile } from "@/mobile";
++import { makeCatalogAlbumURL } from "@/router";
++
++const props = defineProps<{ albums: CatalogAlbum[] }>();
++
++const isMobile = useIsMobile();
++
++const hasSingleArtist = computed(() => new Set(props.albums.map(a => a.artist)).size == 1);
++
++function caption(album: CatalogAlbum) {
++	return [hasSingleArtist.value ? undefined : album.artist, album.year].filter(v => v).join(", ");
++}
++</script>
 diff --git a/src/components/library/Files.vue b/src/components/library/Files.vue
 index e66409b..e23fe87 100644
 --- a/src/components/library/Files.vue
@@ -1591,19 +2034,210 @@ index 8a5a65c..20cecfc 100644
  const router = useRouter();
  const playback = usePlaybackStore();
  const playlists = usePlaylistsStore();
+diff --git a/src/components/library/ProgressBar.vue b/src/components/library/ProgressBar.vue
+new file mode 100644
+index 0000000..3515007
+--- /dev/null
++++ b/src/components/library/ProgressBar.vue
+@@ -0,0 +1,11 @@
++<template>
++	<div role="progressbar" :aria-valuenow="value" aria-valuemin="0" aria-valuemax="100" aria-label="Download"
++		class="h-1 rounded-full overflow-hidden bg-ls-200 dark:bg-ds-600">
++		<div class="h-full rounded-full bg-accent-600 dark:bg-accent-500 transition-[width] motion-reduce:transition-none"
++			:style="{ width: `${value}%` }" />
++	</div>
++</template>
++
++<script setup lang="ts">
++defineProps<{ value: number }>();
++</script>
 diff --git a/src/components/library/Search.vue b/src/components/library/Search.vue
-index 9965f73..392e1b3 100644
+index 9965f73..39e0e04 100644
 --- a/src/components/library/Search.vue
 +++ b/src/components/library/Search.vue
-@@ -2,7 +2,7 @@
+@@ -1,16 +1,17 @@
+ <template>
  	<div class="flex flex-col">
- 		<PageHeader title="Search" caption="Find music by querying song metadata." />
+-		<PageHeader title="Search" caption="Find music by querying song metadata." />
++		<PageHeader title="Search" caption="Find music by querying song metadata." :actions="pageActions" />
  
 -		<div class="mb-8 flex gap-2">
 +		<div class="mb-4 short:mb-2 lg:mb-8 flex gap-2">
  			<InputText class="grow" v-model="query" id="search" placeholder="Search" icon=" search" autofocus
  				clearable />
  			<Button icon="menu_book" label="Help" severity="tertiary" @click="showHelp = true" />
+ 		</div>
+ 
+-		<div v-show="songPaths.length" class="flex flex-col min-h-0">
++		<div ref="viewport" class="flex flex-col min-h-0" :class="isCatalogVisible ? '-mx-4 px-4 overflow-y-auto' : 'contents'">
++		<div v-show="songPaths.length" class="flex flex-col min-h-0" :class="{ 'shrink-0 mb-8': isCatalogVisible }">
+ 			<SectionTitle :label="`${songPaths.length} ${pluralize('song', songPaths.length)} found`"
+-				class="basis-10 shrink-0">
++				class="basis-10 shrink-0" :class="{ '!mb-2': isCatalogVisible }">
+ 				<div class="flex justify-between">
+ 					<ButtonGroup>
+ 						<Button icon="play_arrow" severity="secondary" size="sm" @click="play" />
+@@ -25,10 +26,25 @@
+ 					]" />
+ 				</template>
+ 			</SectionTitle>
+-			<SongList v-model="songPaths" :compact="preferences.searchResultsDisplayMode == 'compact'" invert-stripes />
++			<SongList v-model="visibleSongPaths" :compact="preferences.searchResultsDisplayMode == 'compact'" invert-stripes />
++			<Button v-if="canShowMore" severity="tertiary" class="mt-2 self-start h-11 lg:h-9 shrink-0"
++				:label="showAllSongs ? 'Show fewer' : `Show all ${songPaths.length}`" @click="showAllSongs = !showAllSongs"
++				data-pw="toggle-all-songs" />
+ 		</div>
+ 
+-		<div v-if="songPaths.length" />
++		<section v-if="isCatalogVisible" data-pw="catalog" class="shrink-0 pb-4">
++			<SectionTitle label="Not in your collection" class="!mb-4" />
++			<CatalogAlbums v-if="catalogAlbums.length" :albums="catalogAlbums" />
++			<div v-else-if="isCatalogLoading" class="py-8 flex justify-center">
++				<Spinner />
++			</div>
++			<p v-else class="text-sm text-ls-500 dark:text-ds-400">
++				{{ catalogFailed ? "More albums cannot be looked up right now." : "No other albums found." }}
++			</p>
++		</section>
++		</div>
++
++		<div v-if="songPaths.length || isCatalogVisible" />
+ 
+ 		<div v-else-if="query.trim().length < 2" class="grow flex items-start mt-40 justify-center text-center">
+ 			<BlankStateFiller icon="manage_search">
+@@ -126,10 +142,12 @@
+ </template>
+ 
+ <script setup lang="ts">
+-import { nextTick, onMounted, Ref, ref, watch } from "vue";
++import { computed, nextTick, Ref, ref, useTemplateRef, watch } from "vue";
+ import { useAsyncState, watchPausable } from "@vueuse/core";
++import { useRouter } from "vue-router";
+ 
+-import { search } from "@/api/endpoints"
++import { CatalogAlbum } from "@/api/dto";
++import { search, searchCatalog } from "@/api/endpoints"
+ import BlankStateFiller from "@/components/basic/BlankStateFiller.vue";
+ import Button from "@/components/basic/Button.vue";
+ import ButtonGroup from "@/components/basic/ButtonGroup.vue";
+@@ -140,8 +158,12 @@ import SectionTitle from "@/components/basic/SectionTitle.vue";
+ import SidePanel from "@/components/basic/SidePanel.vue";
+ import Spinner from "@/components/basic/Spinner.vue";
+ import Switch from "@/components/basic/Switch.vue";
++import CatalogAlbums from "@/components/library/CatalogAlbums.vue";
+ import SongList from "@/components/SongList.vue";
+ import { pluralize } from "@/format";
++import { saveScrollState, useHistory } from "@/history";
++import { albumRequestsURL } from "@/router";
++import { useAlbumRequestsStore } from "@/stores/album-requests";
+ import { usePlaybackStore } from "@/stores/playback";
+ import { usePreferencesStore } from "@/stores/preferences";
+ 
+@@ -198,27 +220,89 @@ function queue() {
+ 	playback.queueTracks(songPaths.value);
+ }
+ 
+-const historyStateKey = "search";
++// Albums which are not in the collection, when the server is able to get them
+ 
+-interface State {
+-	query: string,
+-}
++const maxSongsNextToCatalog = 3;
++const catalogSearchDelay = 500; // in ms
++
++const router = useRouter();
++const requests = useAlbumRequestsStore();
++requests.follow();
+ 
+-watch(query, async () => {
+-	const state: State = {
+-		query: query.value,
+-	};
+-	history.replaceState({ ...history.state, [historyStateKey]: state }, "");
++const pageActions = computed(() => {
++	if (!requests.isEnabled) {
++		return [];
++	}
++	const count = requests.unfinished.length;
++	return [{
++		label: count ? `Requests (${count})` : "Requests",
++		icon: "download",
++		action: () => { router.push(albumRequestsURL); },
++		testID: "requests",
++	}];
+ });
+ 
+-onMounted(() => {
+-	const state = history.state[historyStateKey] as State | undefined;
+-	if (!state) {
++const catalogAlbums: Ref<CatalogAlbum[]> = ref([]);
++const isCatalogLoading = ref(false);
++const catalogFailed = ref(false);
++const showAllSongs = ref(false);
++
++// The catalog knows nothing about the query syntax
++const catalogQuery = computed(() => {
++	const trimmed = query.value.trim().replaceAll('"', "");
++	const usesSyntax = /[=%<>]|\|\||&&|!!/.test(trimmed);
++	return requests.isEnabled && trimmed.length >= 2 && !usesSyntax ? trimmed : "";
++});
++const isCatalogVisible = computed(() => !!catalogQuery.value && !showAllSongs.value);
++
++const canShowMore = computed(() => !!catalogQuery.value && songPaths.value.length > maxSongsNextToCatalog);
++const visibleSongPaths = computed({
++	get: () => isCatalogVisible.value ? songPaths.value.slice(0, maxSongsNextToCatalog) : songPaths.value,
++	// The list restores the songs it had when navigating back, but only the ones it was showing
++	set: () => { },
++});
++
++// Set when going back to this page, whose results are still known
++let restoredCatalogQuery: string | undefined;
++let catalogTimer: number | undefined;
++let catalogSearchID = 0;
++
++async function runCatalogSearch() {
++	const id = ++catalogSearchID;
++	try {
++		const albums = await searchCatalog(catalogQuery.value);
++		if (id == catalogSearchID) {
++			catalogAlbums.value = albums;
++			isCatalogLoading.value = false;
++		}
++	} catch (e) {
++		if (id == catalogSearchID) {
++			catalogFailed.value = true;
++			isCatalogLoading.value = false;
++		}
++	}
++}
++
++watch(catalogQuery, (to) => {
++	window.clearTimeout(catalogTimer);
++	if (to && to == restoredCatalogQuery) {
++		restoredCatalogQuery = undefined;
+ 		return;
+ 	}
+-	queryWatch.pause();
+-	query.value = state.query;
+-	nextTick(() => queryWatch.resume());
++	catalogSearchID += 1;
++	catalogAlbums.value = [];
++	catalogFailed.value = false;
++	isCatalogLoading.value = !!to;
++	if (to) {
++		catalogTimer = window.setTimeout(runCatalogSearch, catalogSearchDelay);
++	}
+ });
+ 
++const viewport = useTemplateRef("viewport");
++
++queryWatch.pause();
++if (useHistory("search", [query, songPaths, catalogAlbums, showAllSongs, saveScrollState(viewport)])) {
++	restoredCatalogQuery = catalogAlbums.value.length ? query.value.trim().replaceAll('"', "") : undefined;
++}
++nextTick(() => queryWatch.resume());
+ </script>
 diff --git a/src/components/playback/MiniPlayer.vue b/src/components/playback/MiniPlayer.vue
 new file mode 100644
 index 0000000..1efcd4d
@@ -2414,18 +3048,24 @@ index 0000000..8ee316c
 +	return window.matchMedia(mobileQuery).matches;
 +}
 diff --git a/src/router.ts b/src/router.ts
-index e3f279a..5f8428c 100644
+index e3f279a..9a7944c 100644
 --- a/src/router.ts
 +++ b/src/router.ts
-@@ -4,6 +4,7 @@ import { Song } from "@/api/dto";
+@@ -4,10 +4,13 @@ import { Song } from "@/api/dto";
  import App from "@/components/App.vue";
  import Auth from "@/components/Auth.vue";
  import NotFound from "@/components/NotFound.vue";
 +import Queue from "@/components/playback/Playlist.vue";
  import Album from "@/components/library/Album.vue";
++import AlbumRequests from "@/components/library/AlbumRequests.vue";
  import Albums from "@/components/library/Albums.vue";
  import Artist from "@/components/library/Artist.vue";
-@@ -24,6 +25,7 @@ import SettingsCollection from "@/components/settings/Collection.vue";
+ import Artists from "@/components/library/Artists.vue";
++import CatalogAlbum from "@/components/library/CatalogAlbum.vue";
+ import Files from "@/components/library/Files.vue";
+ import Genre from "@/components/library/Genre.vue";
+ import GenreAlbums from "@/components/library/GenreAlbums.vue";
+@@ -24,12 +27,15 @@ import SettingsCollection from "@/components/settings/Collection.vue";
  import SettingsDDNS from "@/components/settings/DDNS.vue";
  import SettingsPreferences from "@/components/settings/Preferences.vue";
  import SettingsUsers from "@/components/settings/Users.vue";
@@ -2433,7 +3073,15 @@ index e3f279a..5f8428c 100644
  import { useInitialSetupStore } from "@/stores/initial-setup";
  import { useSongsStore } from "@/stores/songs";
  import { useUserStore } from "@/stores/user";
-@@ -72,6 +74,8 @@ const routes = [
+ 
+ export const URI_ARRAY_SEPARATOR = " ⨯ ";
+ 
++export const albumRequestsURL = "/search/requests";
++
+ function extractAlbumKey(route: RouteLocation) {
+ 	let artists: string[] = [];
+ 	if (!Array.isArray(route.params.artists)) {
+@@ -72,6 +78,8 @@ const routes = [
  		meta: { requiresAuth: true, requiresInitialSetupComplete: true },
  		children: [
  			{ path: "/files", component: Files },
@@ -2442,7 +3090,16 @@ index e3f279a..5f8428c 100644
  			{ path: "/genres", component: Genres },
  			{
  				path: "/genres/:name", component: Genre, props: true, children: [
-@@ -108,6 +112,31 @@ const router = createRouter({
+@@ -87,6 +95,8 @@ const routes = [
+ 			{ path: "/playlists", component: Playlists },
+ 			{ path: "/playlists/:name", component: Playlist, props: true },
+ 			{ path: "/search", component: Search },
++			{ path: albumRequestsURL, component: AlbumRequests },
++			{ path: "/search/albums/:id", component: CatalogAlbum, props: true },
+ 			{
+ 				path: "/settings",
+ 				component: Settings,
+@@ -108,6 +118,31 @@ const router = createRouter({
  	routes,
  });
  
@@ -2474,7 +3131,7 @@ index e3f279a..5f8428c 100644
  router.beforeEach(async (to, from, next) => {
  	const initialSetup = useInitialSetupStore();
  
-@@ -128,6 +157,7 @@ router.beforeEach(async (to, from, next) => {
+@@ -128,6 +163,7 @@ router.beforeEach(async (to, from, next) => {
  	// Re-route to auth if needed
  	if (to.matched.some(record => record.meta.requiresAuth)) {
  		if (!isLoggedIn) {
@@ -2482,7 +3139,7 @@ index e3f279a..5f8428c 100644
  			return next("/auth");
  		}
  	}
-@@ -148,7 +178,13 @@ router.beforeEach(async (to, from, next) => {
+@@ -148,7 +184,13 @@ router.beforeEach(async (to, from, next) => {
  
  	// Default entry-point
  	if (to.path == "/") {
@@ -2497,6 +3154,17 @@ index e3f279a..5f8428c 100644
  	}
  
  	next();
+@@ -172,6 +214,10 @@ export function makeAlbumURL(artists: string[], name: string) {
+ 	return `/albums/${artistsComponent}/${nameComponent}`;
+ }
+ 
++export function makeCatalogAlbumURL(id: string) {
++	return `/search/albums/${encodeURIComponent(id)}`;
++}
++
+ export function makeAlbumURLFromSong(song: Song) {
+ 	if (!song.album) {
+ 		return undefined;
 diff --git a/src/scrobbling.ts b/src/scrobbling.ts
 new file mode 100644
 index 0000000..2590534
@@ -2639,6 +3307,99 @@ index 0000000..2590534
 +	});
 +
 +	return { finish, pause, update };
++}
+diff --git a/src/stores/album-requests.ts b/src/stores/album-requests.ts
+new file mode 100644
+index 0000000..2bdc2bf
+--- /dev/null
++++ b/src/stores/album-requests.ts
+@@ -0,0 +1,87 @@
++import { acceptHMRUpdate, defineStore } from "pinia";
++import { computed, onMounted, onUnmounted, Ref, ref } from "vue";
++
++import { AlbumRequest, CatalogAlbum } from "@/api/dto";
++import { deleteAlbumRequest, getAlbumRequests, putAlbumRequest } from "@/api/endpoints";
++
++const refreshInterval = 3000; // in ms
++
++const finishedStatuses = ["available", "incomplete", "failed"];
++
++/** Albums this user asked for, which are not (or were not) in the collection */
++export const useAlbumRequestsStore = defineStore("album-requests", () => {
++	const isEnabled = ref(false);
++	const requests: Ref<AlbumRequest[]> = ref([]);
++
++	const unfinished = computed(() => requests.value.filter(r => !finishedStatuses.includes(r.status)));
++
++	let numFollowers = 0;
++	let timer: number | undefined;
++	// Answers to requests sent before the latest change are outdated
++	let revision = 0;
++
++	async function refresh() {
++		window.clearTimeout(timer);
++		const currentRevision = ++revision;
++		try {
++			const response = await getAlbumRequests();
++			if (currentRevision == revision) {
++				isEnabled.value = response.is_enabled;
++				requests.value = response.requests;
++			}
++		} catch (e) {
++			// Try again later
++		}
++		if (currentRevision == revision && numFollowers && unfinished.value.length) {
++			timer = window.setTimeout(refresh, refreshInterval);
++		}
++	}
++
++	function find(id: string) {
++		return requests.value.find(r => r.id == id);
++	}
++
++	async function add(album: CatalogAlbum) {
++		const others = requests.value.filter(r => r.id != album.id);
++		const { id, title, artist, year } = album;
++		requests.value = [
++			{ id, title, artist, year, requested_at: Date.now() / 1000, status: "searching" },
++			...others,
++		];
++		await change(() => putAlbumRequest(id));
++	}
++
++	async function remove(id: string) {
++		requests.value = requests.value.filter(r => r.id != id);
++		await change(() => deleteAlbumRequest(id));
++	}
++
++	async function change(apply: () => Promise<void>) {
++		revision += 1;
++		try {
++			await apply();
++		} finally {
++			await refresh();
++		}
++	}
++
++	/** Keeps requests up to date for as long as the calling component is mounted */
++	function follow() {
++		onMounted(() => {
++			numFollowers += 1;
++			refresh();
++		});
++		onUnmounted(() => {
++			numFollowers -= 1;
++			if (!numFollowers) {
++				window.clearTimeout(timer);
++			}
++		});
++	}
++
++	return { isEnabled, requests, unfinished, add, find, follow, refresh, remove };
++});
++
++if (import.meta.hot) {
++	import.meta.hot.accept(acceptHMRUpdate(useAlbumRequestsStore, import.meta.hot));
 +}
 diff --git a/src/stores/playback.ts b/src/stores/playback.ts
 index 1329754..fd3bb45 100644

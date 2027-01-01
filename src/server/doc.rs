@@ -44,6 +44,10 @@ pub fn open_api() -> OpenApi {
 			.description(Some("These endpoints report what users listen to, to a server which speaks the ListenBrainz protocol."))
 			.build(),
             TagBuilder::new()
+			.name("Album Requests")
+			.description(Some("These endpoints let users find albums which are not in the collection, and have DroppedNeedle download them into it."))
+			.build(),
+            TagBuilder::new()
 			.name("Playlists")
 			.description(Some("These endpoints allow users to create, retrieve, update or delete playlists."))
 			.build(),

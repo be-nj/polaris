@@ -46,6 +46,9 @@ pub struct Config {
 	pub fetch_artist_images: Option<bool>,
 	/// Without a trailing slash, nor the `/1` which some clients expect at the end
 	pub listenbrainz_url: Option<String>,
+	/// Without a trailing slash
+	pub droppedneedle_url: Option<String>,
+	pub droppedneedle_key: Option<String>,
 	pub ddns_update_url: Option<http::Uri>,
 	pub mount_dirs: Vec<MountDir>,
 	pub users: Vec<User>,
@@ -87,6 +90,15 @@ impl TryFrom<storage::Config> for Config {
 			Some(url) => Some(parse_listenbrainz_url(url)?),
 		};
 
+		config.droppedneedle_url = match c.droppedneedle_url.as_deref().map(str::trim) {
+			None | Some("") => None,
+			Some(url) => Some(parse_http_url(url).ok_or(Error::DroppedneedleUrlInvalid)?),
+		};
+		config.droppedneedle_key = c
+			.droppedneedle_key
+			.map(|k| k.trim().to_owned())
+			.filter(|k| !k.is_empty());
+
 		config.public_url = c
 			.public_url
 			.map(|u| u.trim().trim_end_matches('/').to_owned())
@@ -125,6 +137,8 @@ impl From<Config> for storage::Config {
 			transcode_cache_size_mb: c.transcode_cache_size_mb,
 			fetch_artist_images: c.fetch_artist_images,
 			listenbrainz_url: c.listenbrainz_url,
+			droppedneedle_url: c.droppedneedle_url,
+			droppedneedle_key: c.droppedneedle_key,
 			mount_dirs: c.mount_dirs.into_iter().map(|d| d.into()).collect(),
 			ddns_update_url: c.ddns_update_url.map(|u| u.to_string()),
 			users: c.users.into_iter().map(|u| u.into()).collect(),
@@ -134,16 +148,19 @@ impl From<Config> for storage::Config {
 	}
 }
 
-fn parse_listenbrainz_url(url: &str) -> Result<String, Error> {
-	let uri = url
-		.parse::<http::Uri>()
-		.map_err(|_| Error::ListenbrainzUrlInvalid)?;
+/// Removes slashes at the end
+fn parse_http_url(url: &str) -> Option<String> {
+	let uri = url.parse::<http::Uri>().ok()?;
 	let is_http = matches!(uri.scheme_str(), Some("http") | Some("https"));
 	if !is_http || uri.host().is_none_or(str::is_empty) || uri.query().is_some() {
-		return Err(Error::ListenbrainzUrlInvalid);
+		return None;
 	}
-	let url = url.trim_end_matches('/');
-	let url = url.strip_suffix("/1").unwrap_or(url);
+	Some(url.trim_end_matches('/').to_owned())
+}
+
+fn parse_listenbrainz_url(url: &str) -> Result<String, Error> {
+	let url = parse_http_url(url).ok_or(Error::ListenbrainzUrlInvalid)?;
+	let url = url.strip_suffix("/1").unwrap_or(&url);
 	Ok(url.trim_end_matches('/').to_owned())
 }
 
@@ -349,6 +366,16 @@ impl Manager {
 	) -> Result<(), Error> {
 		self.mutate_fallible(|c| c.set_listenbrainz_token(username, token))
 			.await
+	}
+
+	/// Address of the DroppedNeedle server which downloads the albums users ask for, and the
+	/// key to use it
+	pub async fn get_droppedneedle(&self) -> Option<(String, String)> {
+		let config = self.config.read().await;
+		config
+			.droppedneedle_url
+			.clone()
+			.zip(config.droppedneedle_key.clone())
 	}
 
 	pub async fn get_ddns_update_url(&self) -> Option<http::Uri> {

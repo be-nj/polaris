@@ -2012,6 +2012,7 @@ dependencies = [
  "headers",
  "http",
  "icu_collator",
+ "icu_normalizer",
  "id3",
  "image",
  "itertools",

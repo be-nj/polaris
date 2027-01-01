@@ -48,6 +48,10 @@ pub struct Config {
 	pub fetch_artist_images: Option<bool>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub listenbrainz_url: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub droppedneedle_url: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub droppedneedle_key: Option<String>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub mount_dirs: Vec<MountDir>,
 	#[serde(skip_serializing_if = "Option::is_none")]

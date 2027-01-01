@@ -61,6 +61,11 @@ impl IntoResponse for APIError {
 			// Not 401, which means that the session with this server is no longer valid
 			APIError::ListenbrainzTokenRejected => StatusCode::BAD_REQUEST,
 			APIError::ListenbrainzUnreachable => StatusCode::BAD_GATEWAY,
+			APIError::AlbumRequestsNotConfigured => StatusCode::NOT_IMPLEMENTED,
+			APIError::AlbumRequestsUnavailable => StatusCode::BAD_GATEWAY,
+			APIError::CatalogAlbumNotFound => StatusCode::NOT_FOUND,
+			APIError::CatalogCoverNotFound => StatusCode::NOT_FOUND,
+			APIError::AlbumRequestNotFound => StatusCode::NOT_FOUND,
 			APIError::TranscodingUnavailable => StatusCode::NOT_IMPLEMENTED,
 			APIError::TranscodingFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
 			APIError::LoudnessMeasurementFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,

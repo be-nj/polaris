@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use icu_normalizer::DecomposingNormalizerBorrowed;
 use log::{info, warn};
 use serde::Deserialize;
 use tokio::sync::{Mutex, Semaphore};
@@ -174,21 +175,29 @@ impl Manager {
 	}
 }
 
-/// Reduces the name of an artist to its letters and digits, so that differences of case,
-/// spacing and punctuation between the collection and the catalog do not matter. An
+/// Reduces the name of an artist or album to its letters and digits, so that differences of
+/// case, accents, spacing and punctuation between the collection and a catalog do not matter. An
 /// ampersand counts as the word `and`: tags often spell out `Simon And Garfunkel`, which
 /// the catalog knows as `Simon & Garfunkel`.
-fn simplify_artist_name(name: &str) -> String {
-	name.replace('&', " and ")
+pub fn simplify_name(name: &str) -> String {
+	// Voicing marks tell Japanese syllables apart, unlike accents
+	let is_relevant = |c: &char| c.is_alphanumeric() || matches!(c, '\u{3099}' | '\u{309a}');
+	let simplified: String = DecomposingNormalizerBorrowed::new_nfd()
+		.normalize(&name.replace('&', " and "))
 		.chars()
-		.filter(|c| c.is_alphanumeric())
+		.filter(is_relevant)
 		.flat_map(char::to_lowercase)
-		.collect()
+		.collect();
+	match simplified.is_empty() {
+		// Some names are nothing but symbols
+		true => name.trim().to_owned(),
+		false => simplified,
+	}
 }
 
 fn cache_key(artist_name: &str) -> String {
 	let mut hasher = DefaultHasher::new();
-	simplify_artist_name(artist_name).hash(&mut hasher);
+	simplify_name(artist_name).hash(&mut hasher);
 	format!("{:016x}", hasher.finish())
 }
 
@@ -262,10 +271,10 @@ fn fetch_image(
 /// Several artists often share a name, and the catalog does not list the best known one
 /// first. Among those whose name matches exactly, the one with the largest following wins.
 fn pick_picture(candidates: Vec<SearchResult>, artist_name: &str) -> Option<String> {
-	let wanted = simplify_artist_name(artist_name);
+	let wanted = simplify_name(artist_name);
 	candidates
 		.into_iter()
-		.filter(|c| simplify_artist_name(&c.name) == wanted)
+		.filter(|c| simplify_name(&c.name) == wanted)
 		.filter_map(|c| {
 			let url = c.picture_xl.filter(|u| !is_placeholder(u))?;
 			Some((c.nb_fan, url))
@@ -466,11 +475,14 @@ mod test {
 
 	#[test]
 	fn matches_names_spelled_differently() {
-		let same = |a: &str, b: &str| simplify_artist_name(a) == simplify_artist_name(b);
+		let same = |a: &str, b: &str| simplify_name(a) == simplify_name(b);
 		assert!(same("Simon And Garfunkel", "Simon & Garfunkel"));
 		assert!(same("Iron and Wine", "Iron&Wine"));
 		assert!(same("Rage Against the Machine", "rage-against-the-machine"));
 		assert!(same("HAIM", "Haim"));
+		assert!(same("Sigur Rós", "sigur ros"));
+		assert!(same("Beyonce\u{301}", "Beyoncé"));
+		assert!(!same("か", "が"));
 		assert!(!same("Josh Homme", "Joshua Homme"));
 		assert!(!same("Iron Wine", "Iron & Wine"));
 	}

@@ -14,6 +14,7 @@ services:
       - ./runtime/polaris:/config
       - ./runtime/certs:/certs:ro
       - ../test-data:/music:ro
+      - ./runtime/downloads:/downloads:ro
     networks:
       default:
         aliases:
@@ -31,6 +32,22 @@ services:
       default:
         aliases:
           - listenbrainz.test
+
+  droppedneedle:
+    image: node:22-alpine
+    command: ["node", "/server.mjs"]
+    init: true
+    user: "${E2E_UID:-1000}:${E2E_GID:-1000}"
+    ports:
+      - "8688:8688"
+    volumes:
+      - ./droppedneedle/server.mjs:/server.mjs:ro
+      - ../test-data:/music:ro
+      - ./runtime/downloads:/downloads
+    networks:
+      default:
+        aliases:
+          - droppedneedle.test
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2

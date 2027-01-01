@@ -33,6 +33,11 @@ transcode_cache_size_mb = 2048
 # Address of a server which speaks the ListenBrainz protocol, to which users can have the songs they play reported.
 # See the documentation on scrobbling.
 listenbrainz_url = "https://listenbrainz.example.com"
+
+# Address and key of a DroppedNeedle server, which downloads the albums users ask for.
+# See the documentation on album requests.
+droppedneedle_url = "https://droppedneedle.example.com"
+droppedneedle_key = "dnk_..."
 # A URL Polaris will regularly make requests to in order to update Dynamic DNS
 ddns_update_url = "https://example.com?token=foobar"
 
