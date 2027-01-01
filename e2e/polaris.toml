@@ -28,6 +28,11 @@ admin = true
 name = "local-user"
 initial_password = "local-user-password"
 
+# Only used by the scrobbling tests, which look at everything this user plays
+[[users]]
+name = "local-listener"
+initial_password = "local-listener-password"
+
 [[oidc_providers]]
 name = "keycloak"
 # The same test users (alice, bob) exist at every provider, and whichever provider they sign in

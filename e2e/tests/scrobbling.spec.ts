@@ -1,6 +1,6 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 
-import { LOCAL_ADMIN, LOCAL_USER, POLARIS_URL, authorization, login } from "./support/polaris";
+import { LOCAL_LISTENER, POLARIS_URL, authorization, login } from "./support/polaris";
 
 const LISTENBRAINZ_URL = "http://127.0.0.1:8100";
 const ALBUM_PAGE = "/#/albums/Tobokegao/Picnic";
@@ -35,14 +35,12 @@ test.describe.configure({ mode: "serial" });
 const makeKey = () => `valid-${crypto.randomUUID()}`;
 
 test.beforeEach(async ({ request }) => {
-	for (const user of [LOCAL_USER, LOCAL_ADMIN]) {
-		const headers = authorization(await login(request, user));
-		await request.delete(`${POLARIS_URL}/api/scrobbling`, { headers });
-	}
+	const headers = authorization(await login(request, LOCAL_LISTENER));
+	await request.delete(`${POLARIS_URL}/api/scrobbling`, { headers });
 });
 
 test("connects and disconnects in the settings", async ({ page }) => {
-	await signIn(page, LOCAL_USER, "/#/settings/preferences");
+	await signIn(page, LOCAL_LISTENER, "/#/settings/preferences");
 	const section = page.getByTestId("scrobbling");
 	const key = section.getByLabel("Key from listenbrainz.test:8100");
 
@@ -65,7 +63,7 @@ test("connects and disconnects in the settings", async ({ page }) => {
 
 test("reports songs which were listened to, not those which were barely heard", async ({ page, request }) => {
 	const key = makeKey();
-	const token = await login(request, LOCAL_USER);
+	const token = await login(request, LOCAL_LISTENER);
 	const connected = await request.put(`${POLARIS_URL}/api/scrobbling`, {
 		headers: authorization(token),
 		data: { key },
@@ -84,7 +82,7 @@ test("reports songs which were listened to, not those which were barely heard", 
 		}
 		await route.fulfill({ response, json });
 	});
-	await signIn(page, LOCAL_USER, ALBUM_PAGE);
+	await signIn(page, LOCAL_LISTENER, ALBUM_PAGE);
 	await page.getByTestId("play-all").click();
 
 	await expect
@@ -98,7 +96,7 @@ test("reports songs which were listened to, not those which were barely heard", 
 
 test("keeps listens while the Polaris server cannot be reached", async ({ page, request }) => {
 	const key = makeKey();
-	const token = await login(request, LOCAL_ADMIN);
+	const token = await login(request, LOCAL_LISTENER);
 	await request.put(`${POLARIS_URL}/api/scrobbling`, {
 		headers: authorization(token),
 		data: { key },
@@ -110,7 +108,7 @@ test("keeps listens while the Polaris server cannot be reached", async ({ page, 
 		attempts += 1;
 		return isOffline ? route.abort() : route.continue();
 	});
-	await signIn(page, LOCAL_ADMIN, ALBUM_PAGE);
+	await signIn(page, LOCAL_LISTENER, ALBUM_PAGE);
 	await page.getByTestId("play-all").click();
 	await expect.poll(() => attempts).toBeGreaterThan(0);
 	expect((await received(request, key)).listens).toEqual([]);
